@@ -79,7 +79,32 @@ fn batch_dom_stub_references_are_counted_and_released() {
 
         release_dom_stub_count(stub, 3);
         assert_eq!(refs(stub), 1);
-        release_dom_stub_count(stub, 1);
+        release_object(stub);
+        drain_autorelease_pool();
+    });
+}
+
+#[test]
+fn rust_and_c_agree_on_dom_stub_identity() {
+    with_global(|cx, global| unsafe {
+        let reflector = Box::leak(Box::new(FakeReflector {
+            dom_js_class: Cell::new(&STUB_CLASS),
+        }));
+        let stub = JS_NewDomStub(cx, &STUB_CLASS, reflector as *mut _ as *mut _);
+        let plain = JS_NewPlainObject(cx);
+        rooted!(&in(cx) let mut result = UndefinedValue());
+        let options = CompileOptionsWrapper::new(cx, c"qjs_pool.js".to_owned(), 1);
+        evaluate_script(cx, global, "(function () {})", result.handle_mut(), options).unwrap();
+        let function = result.get().to_object();
+
+        for (obj, expected) in [(stub, true), (plain, false), (function, false)] {
+            assert!(!obj.is_null());
+            let value = qjs::JSValue::mkptr(qjs::JS_TAG_OBJECT, obj.cast());
+            let rust = JS_IsDomStub(obj);
+            let c = qjs::JS_IsDomStub(value) != 0;
+            assert_eq!(rust, c);
+            assert_eq!(rust, expected);
+        }
     });
 }
 
