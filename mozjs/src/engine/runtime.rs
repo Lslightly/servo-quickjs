@@ -70,7 +70,11 @@ pub(crate) unsafe fn JS_DestroyContext(raw: *mut root::JSContext) {
     q::JS_FreeValueRT(cx.rt, cx.base_key_object.replace(q::JS_UNDEFINED));
     q::JS_FreeContext(cx.base_ctx);
     // Frees every object and realm (realms with their contexts, patch Q15).
-    q::JS_FreeRuntime(cx.rt);
+    if memory_stats_path().is_some() {
+        q::JS_FreeRuntimeWithCallback(cx.rt, Some(sample_runtime_shutdown), raw.cast());
+    } else {
+        q::JS_FreeRuntime(cx.rt);
+    }
     super::realm::forget_leaked_realms();
     set_current(ptr::null());
     // After the finalizers that `JS_FreeRuntime` runs, which still release values into the pool.
@@ -187,9 +191,20 @@ fn write_memory_stats_row(
 ///
 /// Every call runs one fresh `JS_ComputeMemoryUsage`, an O(live objects) traversal. The call
 /// creates no QuickJS heap objects and does not trigger a GC. `JS_DestroyContext` calls it
-/// before and after draining the pool. `runtime.memory_stats()` exposes sampling to pages.
+/// before and after draining the pool, and the QuickJS shutdown callback samples after GC and
+/// forced cleanup. `runtime.memory_stats()` exposes sampling to pages.
 pub(crate) fn append_memory_stats(cx: &Cx) {
     append_memory_stats_at(cx, "page");
+}
+
+unsafe extern "C" fn sample_runtime_shutdown(phase: c_int, opaque: *mut c_void) {
+    let phase = match phase as u32 {
+        q::JS_SHUTDOWN_AFTER_GC => "after_shutdown_gc",
+        q::JS_SHUTDOWN_AFTER_FORCE_FREE => "after_force_free",
+        _ => return,
+    };
+    // JS_DestroyContext keeps Cx alive until the synchronous destruction call returns.
+    append_memory_stats_at(Cx::from_raw(opaque.cast()), phase);
 }
 
 fn append_memory_stats_at(cx: &Cx, phase: &str) {
