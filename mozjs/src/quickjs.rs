@@ -40,7 +40,9 @@ pub unsafe fn release_object(obj: *mut JSObject) {
 ///
 /// # Safety
 /// `obj` must be a live `JSDomStub` of the current thread's runtime, and the caller must own
-/// `count` references to it.
+/// `count` references to it. The stub must already be unbound, or the caller must keep
+/// another reference alive across this call. Dropping the last reference to a bound stub
+/// can run the DOM object's finalizer synchronously.
 #[inline]
 pub unsafe fn release_dom_stub_count(obj: *mut JSObject, count: u32) {
     crate::engine::release_dom_stub_count(obj, count)
