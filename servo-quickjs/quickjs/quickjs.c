@@ -6730,6 +6730,16 @@ void JS_UnbindDomStub(JSContext *ctx, JSValue obj) {
     p->realm = NULL;
 }
 
+/* Servo: mozjs's inlined is_dom_stub reads the allocator header directly.
+   C bitfields cannot be used with offsetof; the cross-language test checks
+   how the GC type is encoded in that byte. */
+_Static_assert(sizeof(JSMallocBlockHeader) == 8, "unexpected allocator header size");
+_Static_assert(_Alignof(JSMallocBlockHeader) == 8, "unexpected allocator header alignment");
+_Static_assert(offsetof(JSMallocBlockHeader, block_size_idx) == 2, "unexpected block size index offset");
+_Static_assert(offsetof(JSMallocBlockHeader, ref_count) == 4, "unexpected reference count offset");
+_Static_assert(offsetof(JSMallocBlockHeader, user_data) == 8, "unexpected allocation payload offset");
+_Static_assert(JS_GC_OBJ_TYPE_DOM_STUB == 7, "unexpected DOM stub GC type");
+
 // Servo: whether `v` is a JSDomStub. A stub is a GC object that is not a JSObject, so this
 // cannot use JS_GetClassID() alone: a non-object value has no class id either.
 BOOL JS_IsDomStub(JSValueConst v) {
