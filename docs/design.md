@@ -267,6 +267,7 @@ As SpiderMonkey does for web compatibility, formatted dates and times have U+002
 | Q52 | `JS_EVAL_FLAG_STANDALONE_FUNCTION`: the first named function expression of the code binds no name in its own scope, like the standalone functions of SpiderMonkey's `JS::CompileFunction`. The shim compiles such a function, an event handler, as a named function expression, whose name shadowed the environment chain and the global: `<body onload="onload()">` called the handler itself instead of the page's global `onload` function, until the stack overflowed | small |
 | Q53 | Add `JSDomStub`, a GC object for lazy DOM bindings, with tracing, finalization, and cycle collection support. | medium |
 | Q54 | Count DOM stubs and their bytes in `JS_ComputeMemoryUsage` and include them in the memory totals. | small |
+| Q55 | Add `JS_FreeRuntimeWithCallback` to sample memory after shutdown GC and after forced object cleanup. | small |
 
 ## Not supported
 

@@ -387,6 +387,12 @@ void JS_SetMaxStackSize(JSRuntime *rt, size_t stack_size);
 void JS_UpdateStackTop(JSRuntime *rt);
 JSRuntime *JS_NewRuntime2(const JSMallocFunctions *mf, void *opaque);
 void JS_FreeRuntime(JSRuntime *rt);
+/* Servo: the callback runs synchronously and may inspect the runtime's memory usage. */
+#define JS_SHUTDOWN_AFTER_GC 0
+#define JS_SHUTDOWN_AFTER_FORCE_FREE 1
+typedef void JSRuntimeShutdownCallback(int phase, void *opaque);
+void JS_FreeRuntimeWithCallback(JSRuntime *rt, JSRuntimeShutdownCallback *callback,
+                                void *opaque);
 void *JS_GetRuntimeOpaque(JSRuntime *rt);
 void JS_SetRuntimeOpaque(JSRuntime *rt, void *opaque);
 typedef void JS_MarkFunc(JSRuntime *rt, JSGCObjectHeader *gp);

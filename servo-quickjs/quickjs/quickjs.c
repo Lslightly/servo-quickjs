@@ -2619,6 +2619,12 @@ void JS_SetRuntimeInfo(JSRuntime *rt, const char *s)
 
 void JS_FreeRuntime(JSRuntime *rt)
 {
+    JS_FreeRuntimeWithCallback(rt, NULL, NULL);
+}
+
+void JS_FreeRuntimeWithCallback(JSRuntime *rt, JSRuntimeShutdownCallback *callback,
+                                void *opaque)
+{
     struct list_head *el, *el1;
     int i;
 
@@ -2640,11 +2646,15 @@ void JS_FreeRuntime(JSRuntime *rt)
     /* don't remove the weak objects to avoid create new jobs with
        FinalizationRegistry */
     JS_RunGCInternal(rt, FALSE);
+    if (callback)
+        callback(JS_SHUTDOWN_AFTER_GC, opaque);
 
 #ifndef DUMP_LEAKS
     /* Servo: like SpiderMonkey when a runtime is destroyed, free the
        objects the embedder still references */
     gc_free_all(rt);
+    if (callback)
+        callback(JS_SHUTDOWN_AFTER_FORCE_FREE, opaque);
 #endif
 
 #ifdef DUMP_LEAKS
