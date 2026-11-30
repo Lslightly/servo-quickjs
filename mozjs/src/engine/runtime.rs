@@ -61,14 +61,17 @@ pub(crate) unsafe fn JS_DestroyContext(raw: *mut root::JSContext) {
     }
     super::free_microtasks(cx);
     super::free_debuggers(cx);
-    // The last two rows of this runtime in the memory-stats CSV: before and after the pool drain.
-    append_memory_stats(cx);
+    append_memory_stats_at(cx, "before_drain");
     cx.drain_pool((0, 0));
-    append_memory_stats(cx);
+    append_memory_stats_at(cx, "after_drain");
     q::JS_FreeValueRT(cx.rt, cx.base_key_object.replace(q::JS_UNDEFINED));
     q::JS_FreeContext(cx.base_ctx);
     // Frees every object and realm (realms with their contexts, patch Q15).
-    q::JS_FreeRuntime(cx.rt);
+    if memory_stats_path().is_some() {
+        q::JS_FreeRuntimeWithCallback(cx.rt, Some(sample_runtime_shutdown), raw.cast());
+    } else {
+        q::JS_FreeRuntime(cx.rt);
+    }
     super::realm::forget_leaked_realms();
     set_current(ptr::null());
     // After the finalizers that `JS_FreeRuntime` runs, which still release values into the pool.
@@ -80,7 +83,7 @@ pub(crate) unsafe fn JS_DestroyContext(raw: *mut root::JSContext) {
 }
 
 const MEMORY_STATS_HEADER: &str =
-    "t_ms,obj_size,obj_count,dom_stub_size,dom_stub_count,prop_size,prop_count,memory_used_size,malloc_size,pool_count,pool_size\n";
+    "t_ms,obj_size,obj_count,dom_stub_size,dom_stub_count,prop_size,prop_count,memory_used_size,malloc_size,pool_count,pool_size,phase\n";
 
 static MEMORY_STATS_LOCK: Mutex<()> = Mutex::new(());
 static MEMORY_STATS_PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
@@ -137,10 +140,11 @@ fn write_memory_stats_row(
     t_ms: Option<u64>,
     pool_count: usize,
     pool_size: usize,
+    phase: &str,
 ) {
     let t = t_ms.map(|v| v.to_string()).unwrap_or_default();
     let row = format!(
-        "{t},{obj_size},{obj_count},{dom_stub_size},{dom_stub_count},{prop_size},{prop_count},{memory_used_size},{malloc_size},{pool_count},{pool_size}\n",
+        "{t},{obj_size},{obj_count},{dom_stub_size},{dom_stub_count},{prop_size},{prop_count},{memory_used_size},{malloc_size},{pool_count},{pool_size},{phase}\n",
         obj_size = usage.obj_size,
         obj_count = usage.obj_count,
         dom_stub_size = usage.dom_stub_size,
@@ -183,9 +187,23 @@ fn write_memory_stats_row(
 ///
 /// Every call runs one fresh `JS_ComputeMemoryUsage`, an O(live objects) traversal. The call
 /// creates no QuickJS heap objects and does not trigger a GC. `JS_DestroyContext` calls it
-/// before and after draining the pool (the last two rows of a runtime; the pool is empty in the
-/// second), and `runtime.memory_stats()` exposes it to pages.
+/// before and after draining the pool, and the QuickJS shutdown callback samples after GC and
+/// forced cleanup. `runtime.memory_stats()` exposes sampling to pages.
 pub(crate) fn append_memory_stats(cx: &Cx) {
+    append_memory_stats_at(cx, "page");
+}
+
+unsafe extern "C" fn sample_runtime_shutdown(phase: c_int, opaque: *mut c_void) {
+    let phase = match phase as u32 {
+        q::JS_SHUTDOWN_AFTER_GC => "after_shutdown_gc",
+        q::JS_SHUTDOWN_AFTER_FORCE_FREE => "after_force_free",
+        _ => return,
+    };
+    // JS_DestroyContext keeps Cx alive until the synchronous destruction call returns.
+    append_memory_stats_at(Cx::from_raw(opaque.cast()), phase);
+}
+
+fn append_memory_stats_at(cx: &Cx, phase: &str) {
     // Opt-in: skip the heap walk entirely unless the embedder asked for the CSV.
     let Some(path) = memory_stats_path() else {
         return;
@@ -197,7 +215,7 @@ pub(crate) fn append_memory_stats(cx: &Cx) {
     let pool_size = pool_count * std::mem::size_of::<q::JSValue>();
     // SAFETY: `cx` is the live runtime of this thread.
     let usage = unsafe { super::memory_usage(cx) };
-    write_memory_stats_row(path, usage, t_ms, pool_count, pool_size);
+    write_memory_stats_row(path, usage, t_ms, pool_count, pool_size, phase);
 }
 
 pub(crate) unsafe fn JS_GetRuntime(cx: *mut root::JSContext) -> *mut root::JSRuntime {
