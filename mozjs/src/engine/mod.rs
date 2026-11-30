@@ -78,6 +78,7 @@ pub(crate) use string::*;
 /// (see `reentrant.rs`).
 pub(crate) struct Cx {
     pub rt: *mut q::JSRuntime,
+    pub memory_stats_id: usize,
     /// A context without a global of ours, for operations outside any realm.
     pub base_ctx: *mut q::JSContext,
     /// Entered realms, innermost last; each holds a reference (see `enter_realm`).
