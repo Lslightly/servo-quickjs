@@ -69,6 +69,7 @@ pub fn drain_pool_and_gc() {
 /// opt-in) or when there is no live runtime. See `engine::append_memory_stats` for the columns
 /// and the `t_ms` definition; `JS_DestroyContext` also calls it, before and after it drains the
 /// pool.
+#[doc(hidden)]
 pub fn append_memory_stats() {
     if let Some(cx) = crate::engine::try_current() {
         crate::engine::append_memory_stats(cx);

@@ -10,6 +10,7 @@ use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::ptr;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use servo_quickjs as q;
@@ -36,8 +37,10 @@ pub(crate) unsafe fn JS_NewContext(
     q::JS_SetContextFinalizer(rt, Some(super::context_finalized));
     let base_ctx = q::JS_NewContext(rt);
     let base_key_object = super::intrinsics::new_key_object(base_ctx);
+    static NEXT_RUNTIME_ID: AtomicUsize = AtomicUsize::new(1);
     let cx = Box::into_raw(Box::new(Cx {
         rt,
+        memory_stats_id: NEXT_RUNTIME_ID.fetch_add(1, Ordering::Relaxed),
         base_ctx,
         realm_stack: Default::default(),
         pool: Default::default(),
@@ -83,7 +86,7 @@ pub(crate) unsafe fn JS_DestroyContext(raw: *mut root::JSContext) {
 }
 
 const MEMORY_STATS_HEADER: &str =
-    "t_ms,obj_size,obj_count,dom_stub_size,dom_stub_count,prop_size,prop_count,memory_used_size,malloc_size,pool_count,pool_size,phase\n";
+    "t_ms,obj_size,obj_count,dom_stub_size,dom_stub_count,prop_size,prop_count,memory_used_size,malloc_size,pool_count,pool_size,phase,runtime_id\n";
 
 static MEMORY_STATS_LOCK: Mutex<()> = Mutex::new(());
 static MEMORY_STATS_PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
@@ -109,8 +112,7 @@ fn process_start_ms() -> Option<u64> {
     })
 }
 
-/// Milliseconds since this process started, on the same monotonic `/proc/uptime` clock that
-/// `.vscode/pss-sampler.sh` uses. `None` when `/proc` is unavailable.
+/// Milliseconds since process start, measured using `/proc/uptime` when available.
 #[cfg(target_os = "linux")]
 fn process_ms() -> Option<u64> {
     let uptime = std::fs::read_to_string("/proc/uptime").ok()?;
@@ -141,10 +143,12 @@ fn write_memory_stats_row(
     pool_count: usize,
     pool_size: usize,
     phase: &str,
+    runtime_id: usize,
 ) {
     let t = t_ms.map(|v| v.to_string()).unwrap_or_default();
     let row = format!(
-        "{t},{obj_size},{obj_count},{dom_stub_size},{dom_stub_count},{prop_size},{prop_count},{memory_used_size},{malloc_size},{pool_count},{pool_size},{phase}\n",
+        "{t},{obj_size},{obj_count},{dom_stub_size},{dom_stub_count},{prop_size},{prop_count},{memory_used_size},{malloc_size},{pool_count},{pool_size},{phase},{pid}-{runtime_id}\n",
+        pid = std::process::id(),
         obj_size = usage.obj_size,
         obj_count = usage.obj_count,
         dom_stub_size = usage.dom_stub_size,
@@ -182,8 +186,8 @@ fn write_memory_stats_row(
 /// number and size of values in the Rust-side autorelease pool. When the environment variable
 /// is not set, nothing is collected, no file is created and this function returns immediately.
 ///
-/// `t_ms` is milliseconds since process start on the same monotonic `/proc/uptime` clock as
-/// `pss-sampler.sh`; it is written as an empty column when `/proc` is unavailable.
+/// `t_ms` is milliseconds since process start and is empty when `/proc` is unavailable.
+/// `runtime_id` combines the process ID and a runtime creation sequence number.
 ///
 /// Every call runs one fresh `JS_ComputeMemoryUsage`, an O(live objects) traversal. The call
 /// creates no QuickJS heap objects and does not trigger a GC. `JS_DestroyContext` calls it
@@ -215,7 +219,15 @@ fn append_memory_stats_at(cx: &Cx, phase: &str) {
     let pool_size = pool_count * std::mem::size_of::<q::JSValue>();
     // SAFETY: `cx` is the live runtime of this thread.
     let usage = unsafe { super::memory_usage(cx) };
-    write_memory_stats_row(path, usage, t_ms, pool_count, pool_size, phase);
+    write_memory_stats_row(
+        path,
+        usage,
+        t_ms,
+        pool_count,
+        pool_size,
+        phase,
+        cx.memory_stats_id,
+    );
 }
 
 pub(crate) unsafe fn JS_GetRuntime(cx: *mut root::JSContext) -> *mut root::JSRuntime {
