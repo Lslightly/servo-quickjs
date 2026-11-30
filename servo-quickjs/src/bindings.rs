@@ -620,6 +620,25 @@ unsafe extern "C" {
     pub fn JS_GetClassID(v: JSValue) -> JSClassID;
 }
 unsafe extern "C" {
+    pub fn JS_NewDomStub(
+        ctx: *mut JSContext,
+        dom_ptr: *mut ::std::os::raw::c_void,
+        realm: *mut ::std::os::raw::c_void,
+    ) -> JSValue;
+}
+unsafe extern "C" {
+    pub fn JS_UnbindDomStub(ctx: *mut JSContext, obj: JSValue);
+}
+unsafe extern "C" {
+    pub fn JS_IsDomStub(v: JSValue) -> ::std::os::raw::c_int;
+}
+unsafe extern "C" {
+    pub fn JS_GetDomStubDomPtr(v: JSValue) -> *mut ::std::os::raw::c_void;
+}
+unsafe extern "C" {
+    pub fn JS_GetDomStubRealm(v: JSValue) -> *mut ::std::os::raw::c_void;
+}
+unsafe extern "C" {
     pub fn JS_NewClass(
         rt: *mut JSRuntime,
         class_id: JSClassID,
