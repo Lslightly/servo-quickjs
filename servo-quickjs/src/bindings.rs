@@ -35,6 +35,8 @@ pub const JS_EVAL_FLAG_ASYNC: u32 = 128;
 pub const JS_EVAL_FLAG_NO_RESOLVE: u32 = 256;
 pub const JS_EVAL_FLAG_MUTED_ERRORS: u32 = 512;
 pub const JS_EVAL_FLAG_STANDALONE_FUNCTION: u32 = 1024;
+pub const JS_SHUTDOWN_AFTER_GC: u32 = 0;
+pub const JS_SHUTDOWN_AFTER_FORCE_FREE: u32 = 1;
 pub const JS_ATOM_NULL: u32 = 0;
 pub const JS_CALL_FLAG_CONSTRUCTOR: u32 = 1;
 pub const JS_INVALID_CLASS_ID: u32 = 0;
@@ -249,6 +251,16 @@ unsafe extern "C" {
 }
 unsafe extern "C" {
     pub fn JS_FreeRuntime(rt: *mut JSRuntime);
+}
+pub type JSRuntimeShutdownCallback = ::std::option::Option<
+    unsafe extern "C" fn(phase: ::std::os::raw::c_int, opaque: *mut ::std::os::raw::c_void),
+>;
+unsafe extern "C" {
+    pub fn JS_FreeRuntimeWithCallback(
+        rt: *mut JSRuntime,
+        callback: JSRuntimeShutdownCallback,
+        opaque: *mut ::std::os::raw::c_void,
+    );
 }
 unsafe extern "C" {
     pub fn JS_GetRuntimeOpaque(rt: *mut JSRuntime) -> *mut ::std::os::raw::c_void;

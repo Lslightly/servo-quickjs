@@ -268,6 +268,7 @@ As SpiderMonkey does for web compatibility, formatted dates and times have U+002
 | Q53 | `JS_GetFunctionRealm` for await continuations and promise reactions: the resolve and reject functions of an async function's `await` (`JS_CLASS_ASYNC_FUNCTION_RESOLVE`/`_REJECT`) use the async function's realm, and a `JS_NewCFunctionData` function (the await continuations of async generators and other promise reactions) keeps the realm that created it, instead of falling back to the realm that runs the reaction job, so that a promise resolved from another realm runs the continuation with the function's entry settings object. Such a function also runs in its realm, as `JS_NewCFunction` functions do, so the errors and objects it creates come from that realm | small |
 | Q54 | Add `JSDomStub`, a GC object for lazy DOM bindings, with tracing, finalization, and cycle collection support. | medium |
 | Q55 | Count DOM stubs and their bytes in `JS_ComputeMemoryUsage` and include them in the memory totals. | small |
+| Q56 | Add `JS_FreeRuntimeWithCallback` to sample memory after shutdown GC and after forced object cleanup. | small |
 
 ## Not supported
 
