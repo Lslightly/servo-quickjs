@@ -40,7 +40,7 @@ pub unsafe fn JS_UnbindDomStub(cx: &mut JSContext, obj: *mut JSObject) {
 ///
 /// # Safety
 /// `obj` must be null or a live QuickJS object or stub on the current thread.
-#[inline]
+#[inline(always)]
 pub unsafe fn JS_IsDomStub(obj: *mut JSObject) -> bool {
     crate::engine::JS_IsDomStub(obj)
 }
