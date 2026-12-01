@@ -6297,6 +6297,7 @@ static JSValue js_c_function_data_call(JSContext *ctx, JSValueConst func_obj,
         arg_buf = argv;
     }
 
+    ctx = s->realm; /* Servo (patch Q53): run in the function's realm */
     return s->func(ctx, this_val, argc, arg_buf, s->magic, s->data);
 }
 

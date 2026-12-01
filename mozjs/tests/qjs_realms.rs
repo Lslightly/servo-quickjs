@@ -264,6 +264,49 @@ fn reachable_function_keeps_its_realm() {
     assert_eq!(count(&FINALIZED), 2);
 }
 
+/// A function made with `JS_NewCFunctionData`, such as an accessor of `Iterator.prototype`, runs in
+/// its realm like other built-in functions, and the reference it holds to that realm doesn't keep
+/// the realm alive once the function is unreachable (Q53).
+#[test]
+fn data_function_runs_in_its_realm() {
+    with_runtime(|cx| unsafe {
+        let baseline = realm_count();
+        let b = Heap::boxed(new_global(cx, ptr::null_mut()));
+        {
+            rooted!(&in(cx) let b = b.get());
+            rooted!(&in(cx) let a = new_global(cx, ptr::null_mut()));
+            let setter = eval(
+                cx,
+                a.handle(),
+                "Object.getOwnPropertyDescriptor(Iterator.prototype, 'constructor').set",
+            );
+            set_global(cx, b.handle(), c"setter", setter);
+            let type_error = eval(cx, a.handle(), "TypeError");
+            set_global(cx, b.handle(), c"OtherTypeError", type_error);
+        }
+        collect(cx);
+        assert_eq!(count(&FINALIZED), 0);
+        assert_eq!(realm_count(), baseline + 2);
+        eval_true_in(
+            cx,
+            &b,
+            "try { Reflect.apply(setter, 1, [2]); false } \
+             catch (e) { e instanceof OtherTypeError && !(e instanceof TypeError) }",
+        );
+
+        eval_in(cx, &b, "setter = undefined; OtherTypeError = undefined; 0");
+        collect(cx);
+        assert_eq!(count(&FINALIZED), 1);
+        assert_eq!(realm_count(), baseline + 1);
+
+        b.set(ptr::null_mut());
+        collect(cx);
+        assert_eq!(count(&FINALIZED), 2);
+        assert_eq!(realm_count(), baseline);
+    });
+    assert_eq!(count(&FINALIZED), 2);
+}
+
 #[test]
 fn global_created_by_a_native_lives_while_referenced() {
     with_runtime(|cx| unsafe {
