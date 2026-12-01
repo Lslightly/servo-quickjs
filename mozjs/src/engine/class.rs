@@ -248,7 +248,7 @@ static FUNCTION_CLASS: root::JSClass = root::JSClass {
 pub(crate) unsafe fn object_class(obj: *mut root::JSObject) -> *const root::JSClass {
     let v = obj_val(obj);
     // A stub's interface class is recorded on its Rust reflector.
-    if is_dom_stub(v) {
+    if JS_IsDomStub(obj) {
         let clasp = stub_class(v);
         return if clasp.is_null() { &PLAIN_CLASS } else { clasp };
     }
@@ -278,7 +278,7 @@ pub(crate) unsafe fn object_realm(cx: &Cx, obj: *mut root::JSObject) -> *mut Rea
 /// The realm recorded by stub objects, shim objects, functions, proxies and globals, or null.
 pub(crate) unsafe fn known_object_realm(obj: *mut root::JSObject) -> *mut RealmData {
     // QuickJS: a `JSDomStub` records its realm directly (and has no `ObjectData`).
-    if is_dom_stub(obj_val(obj)) {
+    if JS_IsDomStub(obj) {
         return q::JS_GetDomStubRealm(obj_val(obj)) as *mut RealmData;
     }
     if let Some(data) = object_data(obj) {
@@ -878,26 +878,26 @@ const JS_GC_OBJ_TYPE_DOM_STUB: u8 = 7;
 /// follows the target ABI (little-endian starts at the least-significant bit).
 #[inline(always)]
 pub(crate) unsafe fn is_dom_stub(v: q::JSValue) -> bool {
-    if v.tag() != q::JS_TAG_OBJECT {
-        return false;
-    }
-    let ptr = v.ptr();
-    if ptr.is_null() {
-        return false;
-    }
-    let header = unsafe { &*ptr.cast::<JSMallocBlockHeader>().sub(1) };
-    let gc_obj_type = (header.gc_obj_type_and_mark & JS_MALLOC_BLOCK_GC_OBJ_TYPE_MASK)
-        >> JS_MALLOC_BLOCK_GC_OBJ_TYPE_SHIFT;
-    gc_obj_type == JS_GC_OBJ_TYPE_DOM_STUB
+    v.tag() == q::JS_TAG_OBJECT && JS_IsDomStub(v.ptr().cast())
 }
 
 /// Whether `obj` is a `JSDomStub` that has not been materialized into a real `JSObject` yet.
 ///
 /// This is the Rust-side implementation of QuickJS's `JS_IsDomStub`, inlined without calling the
 /// C FFI function. Keep it in sync with `JS_IsDomStub` in `quickjs.c`.
+///
+/// # Safety
+/// `obj` must be null or a live QuickJS object or stub on the current thread.
 #[inline(always)]
 pub(crate) unsafe fn JS_IsDomStub(obj: *mut root::JSObject) -> bool {
-    !obj.is_null() && is_dom_stub(obj_val(obj))
+    if obj.is_null() {
+        return false;
+    }
+
+    let header = obj.cast::<JSMallocBlockHeader>().wrapping_sub(1);
+    let gc_obj_type_and_mark = unsafe { std::ptr::addr_of!((*header).gc_obj_type_and_mark).read() };
+    gc_obj_type_and_mark & JS_MALLOC_BLOCK_GC_OBJ_TYPE_MASK
+        == JS_GC_OBJ_TYPE_DOM_STUB << JS_MALLOC_BLOCK_GC_OBJ_TYPE_SHIFT
 }
 
 /// The DOM node a `JSDomStub` owns (null once it has been unbound).
