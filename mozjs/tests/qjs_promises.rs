@@ -344,6 +344,7 @@ fn job_queue(cx: &mut JSContext, global: SafeHandleObject) {
                 other.get(),
             ),
             ("Promise.resolve(1).then(() => 1)", global.get()),
+            ("other.eval('(async () => { await null; })')()", other.get()),
         ] {
             eval(cx, global, source).unwrap();
             assert_eq!(queued(cx), 1);
@@ -352,6 +353,38 @@ fn job_queue(cx: &mut JSContext, global: SafeHandleObject) {
             assert_eq!(
                 jsapi::GetExecutionGlobalFromJSMicroTask(task),
                 realm,
+                "{source}"
+            );
+            jsapi::RunJobs(cx.raw_cx());
+        }
+
+        // The jobs of await continuations and of promise reaction functions belong to their
+        // function's realm, also when the embedder settles the promise from another realm, as
+        // Servo settles DOM promises (Q53).
+        for source in [
+            "(async () => { await p; })()",
+            "(async function* () { await p; })().next()",
+            "Promise.all([p])",
+        ] {
+            let p = eval(
+                cx,
+                global,
+                &format!("other.eval('var p = new Promise(() => {{}}); {source}; p')"),
+            )
+            .unwrap()
+            .to_object();
+            assert_eq!(queued(cx), 0, "{source}");
+            assert!(jsapi::ResolvePromise(
+                cx.raw_cx(),
+                handle(&p),
+                handle(&Int32Value(1))
+            ));
+            assert_eq!(queued(cx), 1, "{source}");
+            let task = jsapi::PeekNextMicroTask(cx.raw_cx());
+            let task = jsapi::ToMaybeWrappedJSMicroTask(&task);
+            assert_eq!(
+                jsapi::GetExecutionGlobalFromJSMicroTask(task),
+                other.get(),
                 "{source}"
             );
             jsapi::RunJobs(cx.raw_cx());
