@@ -882,6 +882,10 @@ const JS_GC_OBJ_TYPE_DOM_STUB: u8 = 7;
 /// follows the target ABI (little-endian starts at the least-significant bit).
 #[inline(always)]
 pub(crate) unsafe fn is_dom_stub(v: q::JSValue) -> bool {
+    if cfg!(feature = "is_js_dom_stub_always_false") {
+        return false;
+    }
+
     v.tag() == q::JS_TAG_OBJECT && JS_IsDomStub(v.ptr().cast())
 }
 
