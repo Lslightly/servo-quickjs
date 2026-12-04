@@ -19,6 +19,8 @@ use super::{set_current, Cx};
 use crate::sys::jsapi as root;
 
 pub(crate) unsafe fn JS_Init() -> bool {
+    #[cfg(feature = "stub_check_count")]
+    super::stub_check_count::init();
     true
 }
 

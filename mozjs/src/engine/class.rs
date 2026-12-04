@@ -860,6 +860,7 @@ const JS_GC_OBJ_TYPE_DOM_STUB: u8 = 7;
 /// `JS_GetClassID`. The type and `mark` share the header byte before `ref_count`; their bit order
 /// follows the target ABI (little-endian starts at the least-significant bit).
 #[inline(always)]
+#[cfg_attr(feature = "stub_check_count", track_caller)]
 pub(crate) unsafe fn is_dom_stub(v: q::JSValue) -> bool {
     if cfg!(feature = "is_js_dom_stub_always_false") {
         return false;
@@ -876,8 +877,12 @@ pub(crate) unsafe fn is_dom_stub(v: q::JSValue) -> bool {
 /// # Safety
 /// `obj` must be null or a live QuickJS object or stub on the current thread.
 #[inline(always)]
+#[cfg_attr(feature = "stub_check_count", track_caller)]
 pub(crate) unsafe fn JS_IsDomStub(obj: *mut root::JSObject) -> bool {
-    if cfg!(feature = "is_js_dom_stub_always_false") || obj.is_null() {
+    #[cfg(feature = "stub_check_count")]
+    super::stub_check_count::record(std::panic::Location::caller());
+
+    if cfg!(feature = "is_js_dom_stub_always_false") {
         return false;
     }
 
