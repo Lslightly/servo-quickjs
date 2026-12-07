@@ -636,6 +636,7 @@ unsafe extern "C" {
 unsafe extern "C" {
     pub fn JS_NewDomStub(
         ctx: *mut JSContext,
+        class_id: JSClassID,
         dom_ptr: *mut ::std::os::raw::c_void,
         realm: *mut ::std::os::raw::c_void,
     ) -> JSValue;
