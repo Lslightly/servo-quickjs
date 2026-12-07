@@ -413,6 +413,22 @@ fn with_runtime(f: impl FnOnce(&mut JSContext)) {
 }
 
 #[test]
+fn dom_proxy_object_class() {
+    with_runtime(|cx| unsafe {
+        rooted!(&in(cx) let global = new_global(cx, &SIMPLE_GLOBAL_CLASS, &RealmOptions::default(), ptr::null_mut()));
+        let mut realm = AutoRealm::new_from_handle(cx, global.handle());
+        let cx = &mut *realm;
+        let handler = CreateProxyHandler(&dom_traps(), &EXTRA as *const u8 as *const c_void);
+        rooted!(&in(cx) let proxy = new_dom_proxy(cx, handler, &[]));
+
+        assert_eq!(
+            get_object_class(proxy.get()),
+            &PROXY_CLASS as *const JSClass,
+        );
+    });
+}
+
+#[test]
 fn dom_proxy_traps() {
     with_runtime(|cx| unsafe {
         rooted!(&in(cx) let global = new_global(cx, &SIMPLE_GLOBAL_CLASS, &RealmOptions::default(), ptr::null_mut()));

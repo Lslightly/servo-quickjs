@@ -187,14 +187,16 @@ static FUNCTION_CLASS: root::JSClass = root::JSClass {
 
 /// `js::GetObjectClass` / mozjs `get_object_class`.
 pub(crate) unsafe fn object_class(obj: *mut root::JSObject) -> *const root::JSClass {
-    if let Some(data) = object_data(obj) {
-        return data.clasp;
-    }
-    // QuickJS: proxies report the class they were created with.
-    if let Some(clasp) = super::proxy::proxy_class(obj) {
+    let v = obj_val(obj);
+    let id = q::JS_GetClassID(v);
+    if let Some(clasp) = clasp_of_id(id).as_ref() {
         return clasp;
     }
-    if q::JS_IsFunction(super::current().base_ctx, obj_val(obj)) != 0 {
+    // QuickJS: proxies report the class they were created with.
+    if let Some(clasp) = super::proxy::class_of_proxy_with_id(v, id) {
+        return clasp;
+    }
+    if q::JS_IsFunction(super::current().base_ctx, v) != 0 {
         return &FUNCTION_CLASS;
     }
     &PLAIN_CLASS
