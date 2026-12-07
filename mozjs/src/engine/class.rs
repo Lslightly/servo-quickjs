@@ -213,14 +213,14 @@ pub(crate) unsafe fn object_realm(cx: &Cx, obj: *mut root::JSObject) -> *mut Rea
 
 /// The realm recorded by stub objects, shim objects, functions, proxies and globals, or null.
 pub(crate) unsafe fn known_object_realm(obj: *mut root::JSObject) -> *mut RealmData {
-    // QuickJS: a `JSDomStub` records its realm directly (and has no `ObjectData`).
-    if JS_IsDomStub(obj) {
-        return q::JS_GetDomStubRealm(obj_val(obj)) as *mut RealmData;
-    }
     if let Some(data) = object_data(obj) {
         if !data.realm.is_null() {
             return data.realm;
         }
+    }
+    // QuickJS: a `JSDomStub` records its realm directly (and has no `ObjectData`).
+    if JS_IsDomStub(obj) {
+        return q::JS_GetDomStubRealm(obj_val(obj)) as *mut RealmData;
     }
     if let Some(data) = function_data(obj) {
         return data.realm;
@@ -233,27 +233,23 @@ pub(crate) unsafe fn known_object_realm(obj: *mut root::JSObject) -> *mut RealmD
 }
 
 unsafe extern "C" fn finalize(rt: *mut q::JSRuntime, val: q::JSValue) {
-    // QuickJS: a `JSDomStub` has no `ObjectData`; it owns the DOM node and one realm reference.
-    // `free_dom_stub` only calls a class finalizer while `dom_ptr` is set.
-    if is_dom_stub(val) {
+    let id = q::JS_GetClassID(val);
+    let data = q::JS_GetOpaque(val, id) as *mut ObjectData;
+    if data.is_null() {
+        if q::JS_GetDomStubDomPtr(val).is_null() {
+            return;
+        }
         let realm = q::JS_GetDomStubRealm(val) as *mut RealmData;
-        if !q::JS_GetDomStubDomPtr(val).is_null() {
-            let clasp = clasp_of_id(q::JS_GetClassID(val));
-            if !clasp.is_null() {
-                let ops = (*clasp).cOps;
-                if !ops.is_null() {
-                    if let Some(finalize) = (*ops).finalize {
-                        finalize(ptr::null_mut(), val_obj(val));
-                    }
+        let clasp = clasp_of_id(q::JS_GetClassID(val));
+        if !clasp.is_null() {
+            let ops = (*clasp).cOps;
+            if !ops.is_null() {
+                if let Some(finalize) = (*ops).finalize {
+                    finalize(ptr::null_mut(), val_obj(val));
                 }
             }
         }
         super::release_realm(realm);
-        return;
-    }
-    let id = q::JS_GetClassID(val);
-    let data = q::JS_GetOpaque(val, id) as *mut ObjectData;
-    if data.is_null() {
         return;
     }
     let ops = (*(*data).clasp).cOps;
@@ -396,12 +392,13 @@ pub(crate) fn forget_shared_rcs() {
 }
 
 unsafe extern "C" fn gc_mark(rt: *mut q::JSRuntime, val: q::JSValue, mark: q::JS_MarkFunc) {
-    // QuickJS: a `JSDomStub` has no slots. Mark its realm and trace the DOM node like an
-    // `ObjectData`-backed object did.
-    if is_dom_stub(val) {
+    let id = q::JS_GetClassID(val);
+    let data = q::JS_GetOpaque(val, id) as *mut ObjectData;
+    if data.is_null() {
         if q::JS_GetDomStubDomPtr(val).is_null() {
             return;
         }
+        // JSDomStub
         super::mark_realm(rt, q::JS_GetDomStubRealm(val) as *mut RealmData, mark);
         let clasp = clasp_of_id(q::JS_GetClassID(val));
         if !clasp.is_null() {
@@ -417,10 +414,6 @@ unsafe extern "C" fn gc_mark(rt: *mut q::JSRuntime, val: q::JSValue, mark: q::JS
             }
         }
         return;
-    }
-    let id = q::JS_GetClassID(val);
-    let data = q::JS_GetOpaque(val, id) as *mut ObjectData;
-    if data.is_null() {
         return;
     }
     for v in (*data).slots.iter() {
