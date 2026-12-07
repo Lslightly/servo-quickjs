@@ -67,7 +67,7 @@ pub unsafe fn JS_GetDomStubRefCount(stub: *mut JSObject) -> i32 {
 /// # Safety
 /// `stub` must be a live DOM stub of the current runtime.
 pub unsafe fn JS_GetDomStubPoolRefCount(stub: *mut JSObject) -> u32 {
-    crate::engine::JS_GetDomStubPoolRefCount(stub)
+    crate::engine::dom_stub_pool_ref_count(stub)
 }
 
 /// Writes the realm's global object and context to the output pointers.
