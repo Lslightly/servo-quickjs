@@ -6,16 +6,21 @@
 //! use than the per-thread class id cache has entries, and a later runtime on the same thread
 //! registers the classes again although the cache still holds their ids.
 
+use std::ffi::CStr;
 use std::ptr;
 use std::sync::LazyLock;
 
 use mozjs::context::JSContext;
 use mozjs::jsapi::{JSClass, OnNewGlobalHookOption};
+use mozjs::jsval::UndefinedValue;
 use mozjs::quickjs::sys as qjs;
 use mozjs::realm::AutoRealm;
 use mozjs::rooted;
 use mozjs::rust::wrappers2::{JS_NewGlobalObject, JS_NewObject};
-use mozjs::rust::{JSEngine, JSEngineHandle, RealmOptions, Runtime, SIMPLE_GLOBAL_CLASS};
+use mozjs::rust::{
+    evaluate_script, get_object_class, CompileOptionsWrapper, HandleObject, JSEngine,
+    JSEngineHandle, RealmOptions, Runtime, SIMPLE_GLOBAL_CLASS,
+};
 
 /// The engine can only be initialized once per process; it is shared by the tests.
 static ENGINE: LazyLock<JSEngineHandle> = LazyLock::new(|| {
@@ -37,7 +42,7 @@ const CLASS: JSClass = JSClass {
 /// Distinct classes, by address. There are more than the cache has entries, so some share one.
 static CLASSES: [JSClass; 1024] = [CLASS; 1024];
 
-fn with_global<R>(f: impl FnOnce(&mut JSContext) -> R) -> R {
+fn with_global<R>(f: impl FnOnce(&mut JSContext, HandleObject<'_>) -> R) -> R {
     let mut runtime = Runtime::new(ENGINE.clone());
     let context = runtime.cx();
     let options = RealmOptions::default();
@@ -50,7 +55,7 @@ fn with_global<R>(f: impl FnOnce(&mut JSContext) -> R) -> R {
             &*options,
         ));
         let mut realm = AutoRealm::new_from_handle(context, global.handle());
-        f(&mut realm)
+        f(&mut realm, global.handle())
     }
 }
 
@@ -60,6 +65,11 @@ fn class_ids(cx: &mut JSContext, indices: impl Iterator<Item = usize>) -> Vec<qj
     for i in indices {
         let obj = unsafe { JS_NewObject(cx, &CLASSES[i]) };
         assert!(!obj.is_null(), "no object of class {i}");
+        assert_eq!(
+            unsafe { get_object_class(obj) },
+            &CLASSES[i] as *const JSClass,
+            "unexpected class for object of class {i}",
+        );
         ids[i] = unsafe { qjs::JS_GetClassID(qjs::JSValue::mkptr(qjs::JS_TAG_OBJECT, obj.cast())) };
     }
     ids
@@ -67,7 +77,7 @@ fn class_ids(cx: &mut JSContext, indices: impl Iterator<Item = usize>) -> Vec<qj
 
 #[test]
 fn each_class_keeps_its_id() {
-    let (forward, backward) = with_global(|cx| {
+    let (forward, backward) = with_global(|cx, _| {
         let forward = class_ids(cx, 0..CLASSES.len());
         let backward = class_ids(cx, (0..CLASSES.len()).rev());
         (forward, backward)
@@ -79,6 +89,29 @@ fn each_class_keeps_its_id() {
     assert_eq!(forward, backward);
 
     // Class ids are process-wide, but each runtime registers the classes it uses.
-    let again = with_global(|cx| class_ids(cx, 0..CLASSES.len()));
+    let again = with_global(|cx, _| class_ids(cx, 0..CLASSES.len()));
     assert_eq!(forward, again);
+}
+
+#[test]
+fn native_object_classes() {
+    with_global(|cx, global| unsafe {
+        for (source, expected) in [
+            ("({})", c"Object"),
+            ("Object", c"Function"),
+            ("(function () {})", c"Function"),
+        ] {
+            rooted!(&in(cx) let mut value = UndefinedValue());
+            let options = CompileOptionsWrapper::new(cx, c"qjs_class_ids".to_owned(), 1);
+            assert!(
+                evaluate_script(cx, global, source, value.handle_mut(), options).is_ok(),
+                "{source}"
+            );
+            assert!(value.get().is_object(), "{source}");
+            let class = get_object_class(value.get().to_object())
+                .as_ref()
+                .expect("get_object_class returned null");
+            assert_eq!(CStr::from_ptr(class.name), expected, "{source}");
+        }
+    });
 }
