@@ -832,11 +832,6 @@ pub(crate) unsafe fn JS_GetDomStubRefCount(stub: *mut root::JSObject) -> i32 {
     q::JS_GetRefCount(obj_val(stub))
 }
 
-/// The number of autorelease-pool entries currently holding `stub`.
-pub(crate) unsafe fn JS_GetDomStubPoolRefCount(stub: *mut root::JSObject) -> u32 {
-    super::dom_stub_pool_ref_count(stub)
-}
-
 /// What a `JSDomStub` recorded at wrap time and needs to materialize: the global object of its
 /// realm and the shim context that owns the realm. Must be called before `JS_UnbindDomStub`,
 /// which clears the stub's realm.
