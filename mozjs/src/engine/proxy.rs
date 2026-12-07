@@ -217,13 +217,20 @@ unsafe fn proxy_class_id(rt: *mut q::JSRuntime, lazy_proto: bool) -> q::JSClassI
 }
 
 unsafe fn proxy_data<'a>(obj: *mut root::JSObject) -> Option<&'a ProxyData> {
-    let ids = PROXY_CLASS_IDS.get()?;
     let v = obj_val(obj);
     let id = q::JS_GetClassID(v);
-    if !ids.contains(&id) {
+    unsafe { proxy_data_given_class_id(v, id) }
+}
+
+unsafe fn proxy_data_given_class_id<'a>(
+    v: q::JSValue,
+    class_id: q::JSClassID,
+) -> Option<&'a ProxyData> {
+    let ids = PROXY_CLASS_IDS.get()?;
+    if !ids.contains(&class_id) {
         return None;
     }
-    (q::JS_GetOpaque(v, id) as *const ProxyData).as_ref()
+    (q::JS_GetOpaque(v, class_id) as *const ProxyData).as_ref()
 }
 
 unsafe fn proxy_handler<'a>(obj: *mut root::JSObject) -> Option<&'a ProxyHandler> {
@@ -233,6 +240,13 @@ unsafe fn proxy_handler<'a>(obj: *mut root::JSObject) -> Option<&'a ProxyHandler
 /// The class `obj` was created with, if it is a proxy.
 pub(crate) unsafe fn proxy_class(obj: *mut root::JSObject) -> Option<*const root::JSClass> {
     proxy_data(obj).map(|data| data.clasp)
+}
+
+pub(crate) unsafe fn proxy_class_of_value_given_class_id(
+    v: q::JSValue,
+    class_id: q::JSClassID,
+) -> Option<*const root::JSClass> {
+    proxy_data_given_class_id(v, class_id).map(|data| data.clasp)
 }
 
 /// The class name of a proxy, as SpiderMonkey's `js::Proxy::className`: that of the handler's
