@@ -785,6 +785,7 @@ pub(crate) unsafe fn JS_NewObjectWithGivenProto(
 /// read back through `JS_GetDomStub*`. `clasp` is the interface's class, the one `wrap` recorded
 /// on the `Reflector` that `dom_ptr` points to; `QuickJS` later resolves the class id from it via
 /// `servo_dom_stub_class_id`.
+#[inline]
 pub(crate) unsafe fn JS_NewDomStub(
     cx: *mut root::JSContext,
     clasp: *const root::JSClass,
