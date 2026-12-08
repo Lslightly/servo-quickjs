@@ -836,17 +836,20 @@ pub(crate) unsafe fn is_dom_stub(v: q::JSValue) -> bool {
 #[cfg_attr(feature = "stub_check_count", track_caller)]
 #[cfg(qjs_lazy_binding)]
 pub(crate) unsafe fn JS_IsDomStub(obj: *mut root::JSObject) -> bool {
+    let is_stub = if cfg!(feature = "is_js_dom_stub_always_false") {
+        false
+    } else {
+        let header = obj.cast::<JSMallocBlockHeader>().wrapping_sub(1);
+        let gc_obj_type_and_mark =
+            unsafe { std::ptr::addr_of!((*header).gc_obj_type_and_mark).read() };
+        gc_obj_type_and_mark & JS_MALLOC_BLOCK_GC_OBJ_TYPE_MASK
+            == JS_GC_OBJ_TYPE_DOM_STUB << JS_MALLOC_BLOCK_GC_OBJ_TYPE_SHIFT
+    };
+
     #[cfg(feature = "stub_check_count")]
-    super::stub_check_count::record(std::panic::Location::caller());
+    super::stub_check_count::record(std::panic::Location::caller(), is_stub);
 
-    if cfg!(feature = "is_js_dom_stub_always_false") {
-        return false;
-    }
-
-    let header = obj.cast::<JSMallocBlockHeader>().wrapping_sub(1);
-    let gc_obj_type_and_mark = unsafe { std::ptr::addr_of!((*header).gc_obj_type_and_mark).read() };
-    gc_obj_type_and_mark & JS_MALLOC_BLOCK_GC_OBJ_TYPE_MASK
-        == JS_GC_OBJ_TYPE_DOM_STUB << JS_MALLOC_BLOCK_GC_OBJ_TYPE_SHIFT
+    is_stub
 }
 
 /// The DOM node a `JSDomStub` owns (null once it has been unbound).
