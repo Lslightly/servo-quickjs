@@ -13,6 +13,10 @@ publish = false
 doctest = false
 
 [features]
+# Benchmark only. Run Servo with SERVO_EAGER_DOM_BINDING=1.
+is_js_dom_stub_always_false = []
+# Profile Rust JS_IsDomStub calls by source location; set CHECK_COUNT_CSV.
+stub_check_count = []
 default = ["jit", "libz-sys", "intl", "debugger"]
 # The emulation of SpiderMonkey's `Debugger` API, for Servo's devtools (`JS_DefineDebuggerObject`).
 # Without it, the shim and QuickJS carry no debugger code. Servo builds turn it on with

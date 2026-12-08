@@ -50,6 +50,8 @@ mod reentrant;
 mod runtime;
 mod stencil;
 mod string;
+#[cfg(feature = "stub_check_count")]
+mod stub_check_count;
 pub(crate) mod verify;
 
 pub(crate) use atom::*;

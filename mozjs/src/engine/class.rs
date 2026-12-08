@@ -811,6 +811,10 @@ pub(crate) unsafe fn JS_NewDomStub(
     clasp: *const root::JSClass,
     dom_ptr: *mut c_void,
 ) -> *mut root::JSObject {
+    assert!(
+        !cfg!(feature = "is_js_dom_stub_always_false"),
+        "stub allocation in eager benchmark: set SERVO_EAGER_DOM_BINDING=1"
+    );
     let cx = Cx::from_raw(cx);
     // Registers the interface's class in this runtime on first use; QuickJS gets the id back
     // through `servo_dom_stub_class_id` when it finalizes or traces the stub, so the stub itself
@@ -877,7 +881,12 @@ const JS_GC_OBJ_TYPE_DOM_STUB: u8 = 7;
 /// `JS_GetClassID`. The type and `mark` share the header byte before `ref_count`; their bit order
 /// follows the target ABI (little-endian starts at the least-significant bit).
 #[inline(always)]
+#[cfg_attr(feature = "stub_check_count", track_caller)]
 pub(crate) unsafe fn is_dom_stub(v: q::JSValue) -> bool {
+    if cfg!(feature = "is_js_dom_stub_always_false") {
+        return false;
+    }
+
     v.tag() == q::JS_TAG_OBJECT && JS_IsDomStub(v.ptr().cast())
 }
 
@@ -889,8 +898,12 @@ pub(crate) unsafe fn is_dom_stub(v: q::JSValue) -> bool {
 /// # Safety
 /// `obj` must be null or a live QuickJS object or stub on the current thread.
 #[inline(always)]
+#[cfg_attr(feature = "stub_check_count", track_caller)]
 pub(crate) unsafe fn JS_IsDomStub(obj: *mut root::JSObject) -> bool {
-    if obj.is_null() {
+    #[cfg(feature = "stub_check_count")]
+    super::stub_check_count::record(std::panic::Location::caller());
+
+    if cfg!(feature = "is_js_dom_stub_always_false") {
         return false;
     }
 
