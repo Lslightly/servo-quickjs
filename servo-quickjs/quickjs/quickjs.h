@@ -573,14 +573,11 @@ JSClassID JS_NewClassID(JSClassID *pclass_id);
 /* Returns the class ID if `v` is an object, otherwise returns JS_INVALID_CLASS_ID. */
 JSClassID JS_GetClassID(JSValue v);
 /* Servo: allocate a new JSDomStub, i.e. a lazy DOM object that is not yet a real JSObject.
-   The stub owns the DOM node `dom_ptr` and one reference to `realm`. A stub has no class of
-   its own and stores no class id: the embedder records the interface's class on the node, and
-   resolves the QuickJS class id it was registered with through `servo_dom_stub_class_id`, a
-   symbol that QuickJS declares weak and the mozjs shim implements (see `dom_stub_class_id` in
-   quickjs.c). A stub is always materialized with the interface's canonical prototype: an
-   object built with a caller-given prototype (a subclassed DOM constructor) is a real
-   JSObject from the start and never a stub. */
-JSValue JS_NewDomStub(JSContext *ctx, void *dom_ptr, void *realm);
+   The stub owns the DOM node `dom_ptr` and one reference to `realm`. Pass the registered
+   class ID of its DOM interface. A stub is always materialized with the interface's canonical
+   prototype: an object built with a caller-given prototype (a subclassed DOM constructor)
+   starts as a JSObject. */
+JSValue JS_NewDomStub(JSContext *ctx, JSClassID class_id, void *dom_ptr, void *realm);
 /* Servo: detach the DOM node and realm from a stub without freeing the stub. */
 void JS_UnbindDomStub(JSContext *ctx, JSValue obj);
 /* Servo: whether `v` is a JSDomStub (see JS_NewDomStub), i.e. a lazy DOM object that has not

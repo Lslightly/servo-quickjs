@@ -87,9 +87,18 @@ fn batch_dom_stub_references_are_counted_and_released() {
 fn rust_and_c_agree_on_dom_stub_identity() {
     with_global(|cx, global| unsafe {
         let reflector = Box::leak(Box::new(FakeReflector {
-            dom_js_class: Cell::new(&STUB_CLASS),
+            dom_js_class: Cell::new(ptr::null()),
         }));
         let stub = JS_NewDomStub(cx, &STUB_CLASS, reflector as *mut _ as *mut _);
+        let materialized = JS_NewObject(cx, &STUB_CLASS);
+        assert!(!materialized.is_null());
+        let stub_value = qjs::JSValue::mkptr(qjs::JS_TAG_OBJECT, stub.cast());
+        let object_value = qjs::JSValue::mkptr(qjs::JS_TAG_OBJECT, materialized.cast());
+        let class_id = qjs::JS_GetClassID(stub_value);
+        assert_ne!(class_id, qjs::JS_INVALID_CLASS_ID);
+        assert_eq!(class_id, qjs::JS_GetClassID(object_value));
+        assert!(qjs::JS_GetOpaque(stub_value, class_id).is_null());
+
         let plain = JS_NewPlainObject(cx);
         rooted!(&in(cx) let mut result = UndefinedValue());
         let options = CompileOptionsWrapper::new(cx, c"qjs_pool.js".to_owned(), 1);

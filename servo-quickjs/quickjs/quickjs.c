@@ -519,12 +519,11 @@ struct JSGCObjectHeader {
     struct list_head link;
 };
 
-/* Servo: DOM Stub object. A small stand-in for a JSObject: it is a GC object with its own
-   reference count, but carries no shape or properties and no class id. The interface's class id
-   (and its `DOMJSClass`) is recorded on the Rust `Reflector` that `dom_ptr` points to.
-   TODO(Qingwei Li): embed the struct in Servo's reflector */
+/* Servo: DOM Stub object. A small GC-managed stand-in for a JSObject. */
 typedef struct JSDomStub {
     JSGCObjectHeader header;
+    uint16_t reserved; /* occupies the space used by JSObject's flag bits */
+    uint16_t class_id;
     /* Servo: the DOM node (its `Reflector`), owned by the stub until it is unbound or
        finalized. `NULL` once the stub has been unbound. */
     void *dom_ptr;
@@ -4109,22 +4108,8 @@ JSClassID JS_NewClassID(JSClassID *pclass_id)
     return class_id;
 }
 
-/* Servo: resolves a JSDomStub's interface class id from its DOM node. Implemented by the Rust
-   shim (`mozjs/src/engine/class.rs`), which owns the `Reflector` layout: it dereferences the node
-   to its `DOMJSClass`, and maps that class to the QuickJS class id it was registered with.
-   Weak: a standalone QuickJS link without the shim still links, and its stubs have no class. */
-extern JSClassID servo_dom_stub_class_id(JSRuntime *rt, void *dom_ptr)
-    __attribute__((weak));
-
-/* Servo: the QuickJS class id of a JSDomStub's interface. A stub stores no class id: Servo
-   records the interface's class on the Rust `Reflector` that `dom_ptr` points to. `rt` may be
-   NULL where QuickJS has none at hand; the shim then uses the current context's runtime. */
-static JSClassID dom_stub_class_id(JSRuntime *rt, const JSDomStub *p)
-{
-    if (!p->dom_ptr || !servo_dom_stub_class_id)
-        return JS_INVALID_CLASS_ID;
-    return servo_dom_stub_class_id(rt, p->dom_ptr);
-}
+_Static_assert(offsetof(JSDomStub, class_id) == offsetof(JSObject, class_id),
+               "JSDomStub and JSObject must share the class_id offset");
 
 JSClassID JS_GetClassID(JSValue v)
 {
@@ -4132,11 +4117,7 @@ JSClassID JS_GetClassID(JSValue v)
     if (JS_VALUE_GET_TAG(v) != JS_TAG_OBJECT)
         return JS_INVALID_CLASS_ID;
     p = JS_VALUE_GET_OBJ(v);
-    /* Servo: a JSDomStub is not a JSObject; its interface's class id is recorded on the Rust
-       `Reflector` it points to. `JS_GetClassID` has no runtime at hand, so the shim uses the
-       current context's. */
-    if (js_rc(p)->gc_obj_type == JS_GC_OBJ_TYPE_DOM_STUB)
-        return dom_stub_class_id(NULL, (const JSDomStub *)p);
+    /* Servo: JSDomStub shares the class_id offset with JSObject, so p->class_id works for both. */
     return p->class_id;
 }
 
@@ -6709,15 +6690,15 @@ static void free_object(JSRuntime *rt, JSObject *p)
 
 // Servo: allocate a new JSDomStub owning `dom_ptr` (a DOM node) and one reference to `realm`.
 // Either the class finalizer frees the node when the stub is collected, or the embedder hands the
-// node to a real JSObject and calls `JS_UnbindDomStub` before that. The stub's interface class is
-// recorded on the Rust `Reflector` that `dom_ptr` points to; see `free_dom_stub`.
-JSValue JS_NewDomStub(JSContext *ctx, void *dom_ptr, void *realm) {
+// node to a real JSObject and calls `JS_UnbindDomStub` before that.
+JSValue JS_NewDomStub(JSContext *ctx, JSClassID class_id, void *dom_ptr, void *realm) {
     JSDomStub *s;
 
     js_trigger_gc(ctx->rt, sizeof(JSDomStub));
     s = js_malloc(ctx, sizeof(JSDomStub));
     if (unlikely(!s))
         return JS_EXCEPTION;
+    s->class_id = class_id;
     s->dom_ptr = dom_ptr;
     s->realm = realm;
     js_rc(s)->ref_count = 1;
@@ -6782,7 +6763,7 @@ static void free_dom_stub(JSRuntime *rt, JSDomStub *p) {
 
     // An unbound stub has no DOM node left to finalize. The stub's class is the interface class
     // registered when the node was wrapped; its finalizer reaches the Rust `Reflector`.
-    class_id = dom_stub_class_id(rt, p);
+    class_id = p->class_id;
     finalizer = (p->dom_ptr && JS_IsRegisteredClass(rt, class_id))
                   ? rt->class_array[class_id].finalizer : NULL;
     if (finalizer)
@@ -7098,10 +7079,10 @@ static void mark_children(JSRuntime *rt, JSGCObjectHeader *gp,
         {
             JSDomStub *p = (JSDomStub *)gp;
             JSClassGCMark *gc_mark;
-            JSClassID class_id = dom_stub_class_id(rt, p);
+            JSClassID class_id = p->class_id;
             /* Servo: mark a stub with the gc_mark of its interface's class, registered when the
                DOM node was wrapped. */
-            gc_mark = JS_IsRegisteredClass(rt, class_id)
+            gc_mark = (p->dom_ptr && JS_IsRegisteredClass(rt, class_id))
                         ? rt->class_array[class_id].gc_mark : NULL;
             if (gc_mark)
                 gc_mark(rt, JS_MKPTR(JS_TAG_OBJECT, p), mark_func);
@@ -8763,8 +8744,6 @@ JSValue JS_GetPropertyInternal(JSContext *ctx, JSValueConst obj,
     JSProperty *pr;
     JSShapeProperty *prs;
     uint32_t tag;
-
-    assert(!JS_IsDomStub(obj));
 
     tag = JS_VALUE_GET_TAG(obj);
     if (unlikely(tag != JS_TAG_OBJECT)) {
