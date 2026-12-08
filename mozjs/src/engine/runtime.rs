@@ -19,7 +19,7 @@ use super::{set_current, Cx};
 use crate::sys::jsapi as root;
 
 pub(crate) unsafe fn JS_Init() -> bool {
-    #[cfg(feature = "stub_check_count")]
+    #[cfg(all(qjs_lazy_binding, feature = "stub_check_count"))]
     super::stub_check_count::init();
     true
 }
@@ -148,13 +148,12 @@ fn write_memory_stats_row(
     runtime_id: usize,
 ) {
     let t = t_ms.map(|v| v.to_string()).unwrap_or_default();
+    let (dom_stub_count, dom_stub_size) = usage.dom_stub_usage();
     let row = format!(
         "{t},{obj_size},{obj_count},{dom_stub_size},{dom_stub_count},{prop_size},{prop_count},{memory_used_size},{malloc_size},{pool_count},{pool_size},{phase},{pid}-{runtime_id}\n",
         pid = std::process::id(),
         obj_size = usage.obj_size,
         obj_count = usage.obj_count,
-        dom_stub_size = usage.dom_stub_size,
-        dom_stub_count = usage.dom_stub_count,
         prop_size = usage.prop_size,
         prop_count = usage.prop_count,
         memory_used_size = usage.memory_used_size,

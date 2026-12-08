@@ -13,11 +13,12 @@ publish = false
 doctest = false
 
 [features]
-# Benchmark only. Run Servo with SERVO_EAGER_DOM_BINDING=1.
+# Benchmark only. Use a Servo build without alloc_stub.
 is_js_dom_stub_always_false = []
 # Profile Rust JS_IsDomStub calls by source location; set CHECK_COUNT_CSV.
-stub_check_count = []
-default = ["jit", "libz-sys", "intl", "debugger"]
+stub_check_count = ["lazy-binding"]
+default = ["jit", "libz-sys", "intl", "debugger", "lazy-binding"]
+lazy-binding = ["servo-quickjs/lazy-binding"]
 # The emulation of SpiderMonkey's `Debugger` API, for Servo's devtools (`JS_DefineDebuggerObject`).
 # Without it, the shim and QuickJS carry no debugger code. Servo builds turn it on with
 # `SERVO_QUICKJS_DEBUGGER=1` instead, as SpiderMonkey's mozjs has no such feature.
@@ -38,7 +39,7 @@ encoding_rs = "0.8.35"
 libc = "0.2"
 log = "0.4"
 num-traits = "0.2"
-servo-quickjs = { path = "../servo-quickjs" }
+servo-quickjs = { path = "../servo-quickjs", default-features = false }
 
 [build-dependencies]
 cc = "1.2"

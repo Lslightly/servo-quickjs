@@ -9,17 +9,26 @@ use std::ptr;
 use std::sync::LazyLock;
 
 use mozjs::context::{JSContext, RawJSContext};
-use mozjs::glue::{CreateJobQueue, DeleteJobQueue, JS_GetReservedSlot, JobQueueTraps};
+#[cfg(all(qjs_lazy_binding, not(feature = "is_js_dom_stub_always_false")))]
+use mozjs::glue::JS_GetReservedSlot;
+use mozjs::glue::{CreateJobQueue, DeleteJobQueue, JobQueueTraps};
 use mozjs::jsapi::{
     self, GCContext, Handle, JSClass, JSClassOps, JSObject, MutableHandleObject,
     OnNewGlobalHookOption,
 };
-use mozjs::jsval::{PrivateValue, UndefinedValue};
+#[cfg(all(qjs_lazy_binding, not(feature = "is_js_dom_stub_always_false")))]
+use mozjs::jsval::PrivateValue;
+use mozjs::jsval::UndefinedValue;
+#[cfg(qjs_lazy_binding)]
+use mozjs::quickjs::JS_IsDomStub;
 use mozjs::quickjs::{
-    autorelease_pool_len, drain_autorelease_pool, release_dom_stub_count, release_object,
-    retain_object, retain_object_count, sys as qjs, AutoreleasePoolScope,
-    JS_GetDomStubPoolRefCount, JS_GetDomStubRefCount, JS_IsDomStub, JS_NewDomStub,
-    JS_UnbindDomStub,
+    AutoreleasePoolScope, autorelease_pool_len, dom_stub_usage, drain_autorelease_pool,
+    memory_usage, release_object, retain_object, retain_object_count, sys as qjs,
+};
+#[cfg(all(qjs_lazy_binding, not(feature = "is_js_dom_stub_always_false")))]
+use mozjs::quickjs::{
+    JS_GetDomStubPoolRefCount, JS_GetDomStubRefCount, JS_NewDomStub, JS_UnbindDomStub,
+    release_dom_stub_count,
 };
 use mozjs::realm::AutoRealm;
 use mozjs::rooted;
@@ -58,6 +67,7 @@ fn refs(obj: *mut JSObject) -> i32 {
     unsafe { qjs::JS_GetRefCount(qjs::JSValue::mkptr(qjs::JS_TAG_OBJECT, obj as *mut _)) }
 }
 
+#[cfg(all(qjs_lazy_binding, not(feature = "is_js_dom_stub_always_false")))]
 #[test]
 fn batch_dom_stub_references_are_counted_and_released() {
     with_global(|cx, _| unsafe {
@@ -83,21 +93,26 @@ fn batch_dom_stub_references_are_counted_and_released() {
     });
 }
 
+#[cfg(qjs_lazy_binding)]
 #[test]
-fn rust_and_c_agree_on_dom_stub_identity() {
+fn identifies_dom_stubs() {
     with_global(|cx, global| unsafe {
-        let reflector = Box::leak(Box::new(FakeReflector {
-            dom_js_class: Cell::new(ptr::null()),
-        }));
-        let stub = JS_NewDomStub(cx, &STUB_CLASS, reflector as *mut _ as *mut _);
-        let materialized = JS_NewObject(cx, &STUB_CLASS);
-        assert!(!materialized.is_null());
-        let stub_value = qjs::JSValue::mkptr(qjs::JS_TAG_OBJECT, stub.cast());
-        let object_value = qjs::JSValue::mkptr(qjs::JS_TAG_OBJECT, materialized.cast());
-        let class_id = qjs::JS_GetClassID(stub_value);
-        assert_ne!(class_id, qjs::JS_INVALID_CLASS_ID);
-        assert_eq!(class_id, qjs::JS_GetClassID(object_value));
-        assert!(qjs::JS_GetOpaque(stub_value, class_id).is_null());
+        #[cfg(all(qjs_lazy_binding, not(feature = "is_js_dom_stub_always_false")))]
+        {
+            let reflector = Box::leak(Box::new(FakeReflector {
+                dom_js_class: Cell::new(ptr::null()),
+            }));
+            let stub = JS_NewDomStub(cx, &STUB_CLASS, reflector as *mut _ as *mut _);
+            let materialized = JS_NewObject(cx, &STUB_CLASS);
+            assert!(!materialized.is_null());
+            let stub_value = qjs::JSValue::mkptr(qjs::JS_TAG_OBJECT, stub.cast());
+            let object_value = qjs::JSValue::mkptr(qjs::JS_TAG_OBJECT, materialized.cast());
+            let class_id = qjs::JS_GetClassID(stub_value);
+            assert_ne!(class_id, qjs::JS_INVALID_CLASS_ID);
+            assert_eq!(class_id, qjs::JS_GetClassID(object_value));
+            assert!(qjs::JS_GetOpaque(stub_value, class_id).is_null());
+            assert!(JS_IsDomStub(stub));
+        }
 
         let plain = JS_NewPlainObject(cx);
         rooted!(&in(cx) let mut result = UndefinedValue());
@@ -105,17 +120,14 @@ fn rust_and_c_agree_on_dom_stub_identity() {
         evaluate_script(cx, global, "(function () {})", result.handle_mut(), options).unwrap();
         let function = result.get().to_object();
 
-        for (obj, expected) in [(stub, true), (plain, false), (function, false)] {
+        for obj in [plain, function] {
             assert!(!obj.is_null());
-            let value = qjs::JSValue::mkptr(qjs::JS_TAG_OBJECT, obj.cast());
-            let rust = JS_IsDomStub(obj);
-            let c = qjs::JS_IsDomStub(value) != 0;
-            assert_eq!(rust, c);
-            assert_eq!(rust, expected);
+            assert!(!JS_IsDomStub(obj));
         }
     });
 }
 
+#[cfg(all(qjs_lazy_binding, not(feature = "is_js_dom_stub_always_false")))]
 #[test]
 #[should_panic(expected = "release_dom_stub_count called on a non-JSDomStub object")]
 fn release_dom_stub_count_requires_a_stub() {
@@ -137,6 +149,7 @@ thread_local! {
     static OWNED: RefCell<Vec<*mut JSObject>> = const { RefCell::new(Vec::new()) };
     static OWNED_FREED: Cell<usize> = const { Cell::new(0) };
     /// Reflectors dropped by `finalize_reflector`.
+    #[cfg(all(qjs_lazy_binding, not(feature = "is_js_dom_stub_always_false")))]
     static REFLECTOR_FREED: Cell<usize> = const { Cell::new(0) };
 }
 
@@ -212,6 +225,7 @@ fn batch_free_at_zero_releases_immediately() {
 /// while the stub still owns the node, so an unbound stub does not reach here. A materialized
 /// object of the same class keeps the node in `DOM_OBJECT_SLOT` instead (`wrap_object` and
 /// `materialize_if_needed` put it there), the way `private_from_object` reads it.
+#[cfg(all(qjs_lazy_binding, not(feature = "is_js_dom_stub_always_false")))]
 unsafe extern "C" fn finalize_reflector(_: *mut GCContext, obj: *mut JSObject) {
     // Like `private_from_object`: a `JSDomStub` stores its node directly, a materialized object
     // of the same class keeps it in `DOM_OBJECT_SLOT`.
@@ -232,8 +246,10 @@ unsafe extern "C" fn finalize_reflector(_: *mut GCContext, obj: *mut JSObject) {
     }
 }
 
+#[cfg(all(qjs_lazy_binding, not(feature = "is_js_dom_stub_always_false")))]
 static STUB_OPS: JSClassOps = ops(finalize_reflector);
 
+#[cfg(all(qjs_lazy_binding, not(feature = "is_js_dom_stub_always_false")))]
 static STUB_CLASS: JSClass = JSClass {
     name: c"Stub".as_ptr(),
     // One reserved slot: `DOM_OBJECT_SLOT`, where a materialized object keeps its node.
@@ -245,10 +261,40 @@ static STUB_CLASS: JSClass = JSClass {
 };
 
 #[repr(C)]
+#[cfg(all(qjs_lazy_binding, not(feature = "is_js_dom_stub_always_false")))]
 struct FakeReflector {
     dom_js_class: Cell<*const JSClass>,
 }
 
+#[test]
+fn memory_usage_reports_dom_stubs() {
+    with_global(|_cx, _| {
+        let (obj_count, obj_size, stub_count, stub_size) = memory_usage();
+        assert!(obj_count > 0 && obj_size > 0);
+        assert_eq!((stub_count, stub_size), (0, 0));
+        assert_eq!(dom_stub_usage(), (0, 0));
+
+        #[cfg(all(qjs_lazy_binding, not(feature = "is_js_dom_stub_always_false")))]
+        unsafe {
+            let reflector = Box::into_raw(Box::new(FakeReflector {
+                dom_js_class: Cell::new(ptr::null()),
+            }));
+            let stub = JS_NewDomStub(_cx, &STUB_CLASS, reflector.cast());
+            assert!(!stub.is_null());
+
+            let (count, size) = dom_stub_usage();
+            assert_eq!(count, 1);
+            assert!(size > 0);
+            let (_, _, stub_count, stub_size) = memory_usage();
+            assert_eq!((stub_count, stub_size), (count, size));
+
+            drain_autorelease_pool();
+            assert_eq!(dom_stub_usage(), (0, 0));
+        }
+    });
+}
+
+#[cfg(all(qjs_lazy_binding, not(feature = "is_js_dom_stub_always_false")))]
 #[test]
 fn dom_stub_pool_entries_are_counted() {
     with_global(|cx, _| unsafe {
@@ -283,6 +329,7 @@ fn dom_stub_pool_entries_are_counted() {
     });
 }
 
+#[cfg(all(qjs_lazy_binding, not(feature = "is_js_dom_stub_always_false")))]
 #[test]
 fn unbind_clears_stub_pool_tracking() {
     with_global(|cx, _| unsafe {
@@ -322,6 +369,7 @@ fn unbind_clears_stub_pool_tracking() {
 /// and only the transferred ones are released from the stub afterwards. The stub's remaining
 /// pool entry still drains normally, and the new object's own pool entry does too, leaving the
 /// transferred reference as its only one.
+#[cfg(all(qjs_lazy_binding, not(feature = "is_js_dom_stub_always_false")))]
 #[test]
 fn materialization_transfers_stub_counts_to_a_new_object() {
     with_global(|cx, _| unsafe {
@@ -386,6 +434,7 @@ fn materialization_transfers_stub_counts_to_a_new_object() {
 /// afterwards; the count release then drops its last reference and frees the unbound stub on the
 /// spot. The new object shares the stub's class and, like `wrap_object`, takes the node in
 /// `DOM_OBJECT_SLOT`; freeing it later is what reclaims the fake `Reflector`.
+#[cfg(all(qjs_lazy_binding, not(feature = "is_js_dom_stub_always_false")))]
 #[test]
 fn drain_before_the_count_release_frees_the_stub_but_not_the_reflector() {
     with_global(|cx, _| unsafe {
