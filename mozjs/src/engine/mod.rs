@@ -411,7 +411,7 @@ pub(crate) unsafe fn release_object(obj: *mut root::JSObject) {
 /// See `crate::quickjs::release_dom_stub_count`.
 #[inline]
 pub(crate) unsafe fn release_dom_stub_count(obj: *mut root::JSObject, count: u32) {
-    assert!(
+    debug_assert!(
         class::JS_IsDomStub(obj),
         "release_dom_stub_count called on a non-JSDomStub object"
     );
