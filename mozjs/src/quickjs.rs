@@ -32,14 +32,33 @@ pub unsafe fn JS_NewDomStub(
     crate::engine::JS_NewDomStub(cx.raw_cx(), clasp, dom_ptr)
 }
 
-/// Detaches the DOM node and realm from a stub.
+/// Creates a real object for the stub with its opaque slot empty. Returns null on allocation
+/// failure. On success, call `transfer_dom_stub_data` before exposing the object to JS.
 ///
 /// # Safety
-/// `obj` must be a live, bound stub in the runtime of `cx`. Its replacement object must
-/// have taken ownership of the node and acquired its own reference to the realm.
+/// The stub must be live and bound in the current realm. `clasp` must be the class
+/// used to create the stub, and `proto` must be a live prototype in that realm.
 #[cfg(qjs_lazy_binding)]
-pub unsafe fn JS_UnbindDomStub(cx: &mut JSContext, obj: *mut JSObject) {
-    crate::engine::JS_UnbindDomStub(cx.raw_cx(), obj)
+#[inline]
+pub unsafe fn new_dom_object_for_stub(
+    cx: &mut JSContext,
+    stub: *mut JSObject,
+    clasp: *const JSClass,
+    proto: *mut JSObject,
+) -> *mut JSObject {
+    crate::engine::new_dom_object_for_stub(cx.raw_cx(), stub, clasp, proto)
+}
+
+/// Moves the stub's object data and reflector references to its real object.
+///
+/// # Safety
+/// Both pointers must be live in the current runtime. The stub must still be bound.
+/// The destination must come from `new_dom_object_for_stub` for this stub and have an
+/// empty opaque slot. The stub may be freed during the transfer.
+#[cfg(qjs_lazy_binding)]
+#[inline]
+pub unsafe fn transfer_dom_stub_data(stub: *mut JSObject, obj: *mut JSObject) {
+    crate::engine::transfer_dom_stub_data(stub, obj)
 }
 
 /// Whether `obj` is a DOM stub.
@@ -53,31 +72,14 @@ pub unsafe fn JS_IsDomStub(obj: *mut JSObject) -> bool {
     crate::engine::JS_IsDomStub(obj)
 }
 
-/// Returns the DOM node owned by a stub, or null if it has been unbound.
-///
-/// # Safety
-/// `obj` must be a live DOM stub on the current thread.
-#[cfg(qjs_lazy_binding)]
-pub unsafe fn JS_GetDomStubDomPtr(obj: *mut JSObject) -> *mut c_void {
-    crate::engine::JS_GetDomStubDomPtr(obj)
-}
-
-/// Returns the total reference count of a stub.
-///
-/// # Safety
-/// `stub` must be a live DOM stub on the current thread.
-#[cfg(qjs_lazy_binding)]
-pub unsafe fn JS_GetDomStubRefCount(stub: *mut JSObject) -> i32 {
-    crate::engine::JS_GetDomStubRefCount(stub)
-}
-
-/// Returns the number of autorelease-pool references to a stub.
+/// Returns the references added by `retain_object` and `retain_object_count` that
+/// materialization must transfer. Temporary pool entries keep their original value alive.
 ///
 /// # Safety
 /// `stub` must be a live DOM stub of the current runtime.
 #[cfg(qjs_lazy_binding)]
-pub unsafe fn JS_GetDomStubPoolRefCount(stub: *mut JSObject) -> u32 {
-    crate::engine::dom_stub_pool_ref_count(stub)
+pub unsafe fn dom_stub_reflector_ref_count(stub: *mut JSObject) -> u32 {
+    (*crate::engine::dom_stub_reflector_refs(stub)).get()
 }
 
 /// Writes the realm's global object and context to the output pointers.
@@ -121,7 +123,7 @@ pub unsafe fn release_object(obj: *mut JSObject) {
     crate::engine::release_object(obj)
 }
 
-/// Drops `count` references from a `JSDomStub`.
+/// Drops `count` references added by `retain_object` or `retain_object_count`.
 ///
 /// # Safety
 /// `obj` must be a live `JSDomStub` of the current thread's runtime, and the caller must own

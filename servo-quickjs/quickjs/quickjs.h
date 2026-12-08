@@ -572,19 +572,14 @@ typedef struct JSClassDef {
 JSClassID JS_NewClassID(JSClassID *pclass_id);
 /* Returns the class ID if `v` is an object, otherwise returns JS_INVALID_CLASS_ID. */
 JSClassID JS_GetClassID(JSValue v);
-/* Servo: without CONFIG_LAZY_BINDING, allocation returns JS_NULL, the accessors
-   return NULL, and unbinding does nothing. */
-/* Servo: allocate a new JSDomStub, i.e. a lazy DOM object that is not yet a real JSObject.
-   The stub owns the DOM node `dom_ptr` and one reference to `realm`. Pass the registered
-   class ID of its DOM interface. A stub is always materialized with the interface's canonical
-   prototype: an object built with a caller-given prototype (a subclassed DOM constructor)
-   starts as a JSObject. */
-JSValue JS_NewDomStub(JSContext *ctx, JSClassID class_id, void *dom_ptr, void *realm);
-/* Servo: detach the DOM node and realm from a stub without freeing the stub. */
-void JS_UnbindDomStub(JSContext *ctx, JSValue obj);
-/* Servo: read the fields of a JSDomStub (NULL for a non-stub). */
-void *JS_GetDomStubDomPtr(JSValueConst v);
-void *JS_GetDomStubRealm(JSValueConst v);
+/* Servo: allocate a lazy DOM object with the interface's class and opaque data.
+   Without CONFIG_LAZY_BINDING, returns JS_NULL. */
+JSValue JS_NewDomStub(JSContext *ctx, JSClassID class_id, void *opaque);
+/* Servo: move opaque data and reflector references from a bound stub to an
+   object with the same class and an empty opaque slot. Both must belong to rt.
+   The stub can be freed if no references remain.
+   Without CONFIG_LAZY_BINDING, does nothing. */
+void JS_TransferDomStubData(JSRuntime *rt, JSValueConst stub, JSValueConst obj);
 int JS_NewClass(JSRuntime *rt, JSClassID class_id, const JSClassDef *class_def);
 int JS_IsRegisteredClass(JSRuntime *rt, JSClassID class_id);
 
