@@ -645,9 +645,6 @@ unsafe extern "C" {
     pub fn JS_UnbindDomStub(ctx: *mut JSContext, obj: JSValue);
 }
 unsafe extern "C" {
-    pub fn JS_IsDomStub(v: JSValue) -> ::std::os::raw::c_int;
-}
-unsafe extern "C" {
     pub fn JS_GetDomStubDomPtr(v: JSValue) -> *mut ::std::os::raw::c_void;
 }
 unsafe extern "C" {

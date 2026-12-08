@@ -329,8 +329,10 @@ pub(crate) unsafe fn memory_usage(cx: &Cx) -> MemoryUsage {
 pub(crate) struct MemoryUsage {
     pub obj_count: u64,
     pub obj_size: u64,
-    pub dom_stub_count: u64,
-    pub dom_stub_size: u64,
+    #[cfg(qjs_lazy_binding)]
+    dom_stub_count: u64,
+    #[cfg(qjs_lazy_binding)]
+    dom_stub_size: u64,
     pub prop_count: u64,
     pub prop_size: u64,
     pub memory_used_size: u64,
@@ -343,7 +345,9 @@ impl MemoryUsage {
         Self {
             obj_count: u.obj_count.max(0) as u64,
             obj_size: u.obj_size.max(0) as u64,
+            #[cfg(qjs_lazy_binding)]
             dom_stub_count: u.dom_stub_count.max(0) as u64,
+            #[cfg(qjs_lazy_binding)]
             dom_stub_size: u.dom_stub_size.max(0) as u64,
             prop_count: u.prop_count.max(0) as u64,
             prop_size: u.prop_size.max(0) as u64,
@@ -351,17 +355,18 @@ impl MemoryUsage {
             malloc_size: u.malloc_size.max(0) as u64,
         }
     }
-}
 
-/// The number of live DOM stubs and the bytes they occupy (each counted as `sizeof(JSDomStub)`;
-/// allocation headers are not included). Filled in by `JS_ComputeMemoryUsage`; exposed to
-/// embedders through `quickjs::dom_stub_usage`.
-pub(crate) unsafe fn dom_stub_usage(cx: &Cx) -> (usize, usize) {
-    let usage = memory_usage(cx);
-    (
-        usage.dom_stub_count.max(0) as usize,
-        usage.dom_stub_size.max(0) as usize,
-    )
+    /// Live DOM stub count and bytes, or zeroes when the build has no stub support.
+    pub(crate) fn dom_stub_usage(&self) -> (u64, u64) {
+        #[cfg(qjs_lazy_binding)]
+        {
+            (self.dom_stub_count, self.dom_stub_size)
+        }
+        #[cfg(not(qjs_lazy_binding))]
+        {
+            (0, 0)
+        }
+    }
 }
 
 unsafe fn malloc_size(cx: &Cx) -> usize {

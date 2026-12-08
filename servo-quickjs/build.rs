@@ -43,6 +43,9 @@ fn main() {
         // `DEP_QUICKJS_DEBUGGER` for mozjs's build script.
         println!("cargo:debugger=1");
     }
+    if std::env::var_os("CARGO_FEATURE_LAZY_BINDING").is_some() {
+        build.define("CONFIG_LAZY_BINDING", None);
+    }
     build.compile("quickjs");
     println!("cargo:rerun-if-changed=quickjs");
     println!("cargo:rerun-if-changed=src/static_wrappers.c");

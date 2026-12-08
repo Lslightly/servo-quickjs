@@ -25,6 +25,10 @@ fn main() {
     if std::env::var_os("DEP_QUICKJS_DEBUGGER").is_some() {
         println!("cargo:rustc-cfg=qjs_debugger");
     }
+    println!("cargo:rustc-check-cfg=cfg(qjs_lazy_binding)");
+    if std::env::var_os("CARGO_FEATURE_LAZY_BINDING").is_some() {
+        println!("cargo:rustc-cfg=qjs_lazy_binding");
+    }
     println!("cargo:rustc-check-cfg=cfg(qjs_pool_stats)");
     if std::env::var("QJS_POOL_STATS").is_ok_and(|v| !v.is_empty() && v != "0") {
         println!("cargo:rustc-cfg=qjs_pool_stats");
