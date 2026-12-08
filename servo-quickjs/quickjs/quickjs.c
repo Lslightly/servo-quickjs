@@ -509,7 +509,9 @@ typedef enum {
     JS_GC_OBJ_TYPE_ASYNC_FUNCTION,
     JS_GC_OBJ_TYPE_JS_CONTEXT,
     JS_GC_OBJ_TYPE_MODULE,
+#ifdef CONFIG_LAZY_BINDING
     JS_GC_OBJ_TYPE_DOM_STUB,
+#endif
 } JSGCObjectTypeEnum;
 
 /* header for GC objects. GC objects are C data structures with a
@@ -519,6 +521,7 @@ struct JSGCObjectHeader {
     struct list_head link;
 };
 
+#ifdef CONFIG_LAZY_BINDING
 /* Servo: DOM Stub object. A small GC-managed stand-in for a JSObject. */
 typedef struct JSDomStub {
     JSGCObjectHeader header;
@@ -533,6 +536,7 @@ typedef struct JSDomStub {
 } JSDomStub;
 
 const int sizeofJSDomStub = sizeof(JSDomStub);
+#endif
 
 typedef enum {
     JS_WEAKREF_TYPE_MAP,
@@ -4108,8 +4112,10 @@ JSClassID JS_NewClassID(JSClassID *pclass_id)
     return class_id;
 }
 
+#ifdef CONFIG_LAZY_BINDING
 _Static_assert(offsetof(JSDomStub, class_id) == offsetof(JSObject, class_id),
                "JSDomStub and JSObject must share the class_id offset");
+#endif
 
 JSClassID JS_GetClassID(JSValue v)
 {
@@ -6688,6 +6694,7 @@ static void free_object(JSRuntime *rt, JSObject *p)
 
 /* Servo: DOM Stub object (see the definition near JSGCObjectHeader) */
 
+#ifdef CONFIG_LAZY_BINDING
 // Servo: allocate a new JSDomStub owning `dom_ptr` (a DOM node) and one reference to `realm`.
 // Either the class finalizer frees the node when the stub is collected, or the embedder hands the
 // node to a real JSObject and calls `JS_UnbindDomStub` before that.
@@ -6706,38 +6713,6 @@ JSValue JS_NewDomStub(JSContext *ctx, JSClassID class_id, void *dom_ptr, void *r
     return JS_MKPTR(JS_TAG_OBJECT, s);
 }
 
-// Servo: detach the DOM node and realm from the stub, without freeing the stub. The stub may
-// still be referenced from the autorelease pool, so it is freed when its last reference goes
-// away; by then `dom_ptr` is `NULL` and `free_dom_stub` does not run the finalizer (the new
-// JSObject owns the DOM node and holds its own realm reference). The embedder releases the
-// stub's realm reference after this call.
-void JS_UnbindDomStub(JSContext *ctx, JSValue obj) {
-    assert(JS_IsDomStub(obj));
-    JSDomStub *p = (JSDomStub *)obj.u.ptr;
-    p->dom_ptr = NULL;
-    p->realm = NULL;
-}
-
-/* Servo: mozjs's inlined is_dom_stub reads the allocator header directly.
-   C bitfields cannot be used with offsetof; the cross-language test checks
-   how the GC type is encoded in that byte. */
-_Static_assert(sizeof(JSMallocBlockHeader) == 8, "unexpected allocator header size");
-_Static_assert(_Alignof(JSMallocBlockHeader) == 8, "unexpected allocator header alignment");
-_Static_assert(offsetof(JSMallocBlockHeader, block_size_idx) == 2, "unexpected block size index offset");
-_Static_assert(offsetof(JSMallocBlockHeader, ref_count) == 4, "unexpected reference count offset");
-_Static_assert(offsetof(JSMallocBlockHeader, user_data) == 8, "unexpected allocation payload offset");
-_Static_assert(JS_GC_OBJ_TYPE_DOM_STUB == 7, "unexpected DOM stub GC type");
-
-// Servo: whether `v` is a JSDomStub. A stub is a GC object that is not a JSObject, so this
-// cannot use JS_GetClassID() alone: a non-object value has no class id either.
-BOOL JS_IsDomStub(JSValueConst v) {
-    JSObject *p;
-    if (JS_VALUE_GET_TAG(v) != JS_TAG_OBJECT)
-        return FALSE;
-    p = JS_VALUE_GET_OBJ(v);
-    return js_rc(p)->gc_obj_type == JS_GC_OBJ_TYPE_DOM_STUB;
-}
-
 static JSDomStub *to_dom_stub(JSValueConst v) {
     if (JS_VALUE_GET_TAG(v) != JS_TAG_OBJECT)
         return NULL;
@@ -6745,6 +6720,28 @@ static JSDomStub *to_dom_stub(JSValueConst v) {
         return NULL;
     return (JSDomStub *)JS_VALUE_GET_OBJ(v);
 }
+
+// Servo: detach the DOM node and realm from the stub, without freeing the stub. The stub may
+// still be referenced from the autorelease pool, so it is freed when its last reference goes
+// away; by then `dom_ptr` is `NULL` and `free_dom_stub` does not run the finalizer (the new
+// JSObject owns the DOM node and holds its own realm reference). The embedder releases the
+// stub's realm reference after this call.
+void JS_UnbindDomStub(JSContext *ctx, JSValue obj) {
+    assert(to_dom_stub(obj));
+    JSDomStub *p = (JSDomStub *)obj.u.ptr;
+    p->dom_ptr = NULL;
+    p->realm = NULL;
+}
+
+/* Servo: mozjs's inlined is_dom_stub reads the allocator header directly.
+   C bitfields cannot be used with offsetof; the Rust identity test checks the
+   GC type of objects created by QuickJS. */
+_Static_assert(sizeof(JSMallocBlockHeader) == 8, "unexpected allocator header size");
+_Static_assert(_Alignof(JSMallocBlockHeader) == 8, "unexpected allocator header alignment");
+_Static_assert(offsetof(JSMallocBlockHeader, block_size_idx) == 2, "unexpected block size index offset");
+_Static_assert(offsetof(JSMallocBlockHeader, ref_count) == 4, "unexpected reference count offset");
+_Static_assert(offsetof(JSMallocBlockHeader, user_data) == 8, "unexpected allocation payload offset");
+_Static_assert(JS_GC_OBJ_TYPE_DOM_STUB == 7, "unexpected DOM stub GC type");
 
 void *JS_GetDomStubDomPtr(JSValueConst v) {
     JSDomStub *s = to_dom_stub(v);
@@ -6780,6 +6777,26 @@ static void free_dom_stub(JSRuntime *rt, JSDomStub *p) {
         js_free_rt(rt, p);
     }
 }
+#else
+JSValue JS_NewDomStub(JSContext *ctx, JSClassID class_id, void *dom_ptr, void *realm)
+{
+    return JS_NULL;
+}
+
+void JS_UnbindDomStub(JSContext *ctx, JSValue obj)
+{
+}
+
+void *JS_GetDomStubDomPtr(JSValueConst v)
+{
+    return NULL;
+}
+
+void *JS_GetDomStubRealm(JSValueConst v)
+{
+    return NULL;
+}
+#endif
 
 static void free_gc_object(JSRuntime *rt, JSGCObjectHeader *gp)
 {
@@ -6796,9 +6813,11 @@ static void free_gc_object(JSRuntime *rt, JSGCObjectHeader *gp)
     case JS_GC_OBJ_TYPE_MODULE:
         js_free_module_def(rt, (JSModuleDef *)gp);
         break;
+#ifdef CONFIG_LAZY_BINDING
     case JS_GC_OBJ_TYPE_DOM_STUB:
         free_dom_stub(rt, (JSDomStub *)gp);
         break;
+#endif
     default:
         abort();
     }
@@ -7075,6 +7094,7 @@ static void mark_children(JSRuntime *rt, JSGCObjectHeader *gp,
             js_mark_module_def(rt, m, mark_func);
         }
         break;
+#ifdef CONFIG_LAZY_BINDING
     case JS_GC_OBJ_TYPE_DOM_STUB:
         {
             JSDomStub *p = (JSDomStub *)gp;
@@ -7088,6 +7108,7 @@ static void mark_children(JSRuntime *rt, JSGCObjectHeader *gp,
                 gc_mark(rt, JS_MKPTR(JS_TAG_OBJECT, p), mark_func);
         }
         break;
+#endif
     default:
         abort();
     }
@@ -7197,7 +7218,9 @@ static void gc_free_cycles(JSRuntime *rt)
         case JS_GC_OBJ_TYPE_FUNCTION_BYTECODE:
         case JS_GC_OBJ_TYPE_ASYNC_FUNCTION:
         case JS_GC_OBJ_TYPE_MODULE:
+#ifdef CONFIG_LAZY_BINDING
         case JS_GC_OBJ_TYPE_DOM_STUB:
+#endif
 #ifdef DUMP_GC_FREE
             if (!header_done) {
                 printf("Freeing cycles:\n");
@@ -7218,11 +7241,13 @@ static void gc_free_cycles(JSRuntime *rt)
 
     list_for_each_safe(el, el1, &rt->gc_zero_ref_count_list) {
         p = list_entry(el, JSGCObjectHeader, link);
-        assert(js_rc(p)->gc_obj_type == JS_GC_OBJ_TYPE_JS_OBJECT ||
-               js_rc(p)->gc_obj_type == JS_GC_OBJ_TYPE_FUNCTION_BYTECODE ||
-               js_rc(p)->gc_obj_type == JS_GC_OBJ_TYPE_ASYNC_FUNCTION ||
-               js_rc(p)->gc_obj_type == JS_GC_OBJ_TYPE_MODULE ||
-               js_rc(p)->gc_obj_type == JS_GC_OBJ_TYPE_DOM_STUB);
+#ifdef CONFIG_LAZY_BINDING
+        if (js_rc(p)->gc_obj_type != JS_GC_OBJ_TYPE_DOM_STUB)
+#endif
+            assert(js_rc(p)->gc_obj_type == JS_GC_OBJ_TYPE_JS_OBJECT ||
+                   js_rc(p)->gc_obj_type == JS_GC_OBJ_TYPE_FUNCTION_BYTECODE ||
+                   js_rc(p)->gc_obj_type == JS_GC_OBJ_TYPE_ASYNC_FUNCTION ||
+                   js_rc(p)->gc_obj_type == JS_GC_OBJ_TYPE_MODULE);
         if (js_rc(p)->gc_obj_type == JS_GC_OBJ_TYPE_JS_OBJECT &&
             ((JSObject *)p)->weakref_count != 0) {
             /* keep the object because there are weak references to it */
@@ -7458,13 +7483,16 @@ void JS_ComputeMemoryUsage(JSRuntime *rt, JSMemoryUsage *s)
         JSShapeProperty *prs;
 
         /* XXX: could count the other GC object types too */
+#ifdef CONFIG_LAZY_BINDING
         if (js_rc(gp)->gc_obj_type == JS_GC_OBJ_TYPE_DOM_STUB) {
             s->dom_stub_count++;
             /* Servo: count the stub itself, like `obj_size` counts only sizeof(JSObject).
                The allocation header is reflected in `malloc_size`. */
             s->dom_stub_size += sizeof(JSDomStub);
             continue;
-        } else if (js_rc(gp)->gc_obj_type == JS_GC_OBJ_TYPE_FUNCTION_BYTECODE) {
+        }
+#endif
+        if (js_rc(gp)->gc_obj_type == JS_GC_OBJ_TYPE_FUNCTION_BYTECODE) {
             compute_bytecode_size((JSFunctionBytecode *)gp, hp);
             continue;
         } else if (js_rc(gp)->gc_obj_type != JS_GC_OBJ_TYPE_JS_OBJECT) {
@@ -11585,10 +11613,12 @@ void *JS_GetOpaque(JSValueConst obj, JSClassID class_id)
     if (JS_VALUE_GET_TAG(obj) != JS_TAG_OBJECT)
         return NULL;
     p = JS_VALUE_GET_OBJ(obj);
+#ifdef CONFIG_LAZY_BINDING
     /* Servo: a JSDomStub has no opaque (`ObjectData`); its fields are read through
        `JS_GetDomStub*` instead. */
     if (js_rc(p)->gc_obj_type == JS_GC_OBJ_TYPE_DOM_STUB)
         return NULL;
+#endif
     if (p->class_id != class_id)
         return NULL;
     return p->u.opaque;
@@ -15127,9 +15157,11 @@ static __maybe_unused void JS_DumpGCObject(JSRuntime *rt, JSGCObjectHeader *p)
         case JS_GC_OBJ_TYPE_MODULE:
             printf("[module]");
             break;
+#ifdef CONFIG_LAZY_BINDING
         case JS_GC_OBJ_TYPE_DOM_STUB:
             printf("[dom_stub]");
             break;
+#endif
         default:
             printf("[unknown %d]", js_rc(p)->gc_obj_type);
             break;

@@ -12,7 +12,10 @@
 // A `&mut` handed out from a shared reference (`&Cx`) aliases: see HACKING.md, "Re-entrancy".
 #![deny(clippy::mut_from_ref)]
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
+#[cfg(qjs_lazy_binding)]
+use std::cell::RefCell;
+#[cfg(qjs_lazy_binding)]
 use std::collections::HashMap;
 use std::ffi::CString;
 use std::ptr;
@@ -50,7 +53,7 @@ mod reentrant;
 mod runtime;
 mod stencil;
 mod string;
-#[cfg(feature = "stub_check_count")]
+#[cfg(all(qjs_lazy_binding, feature = "stub_check_count"))]
 mod stub_check_count;
 pub(crate) mod verify;
 
@@ -113,6 +116,7 @@ pub(crate) struct RealmData {
 
 thread_local!(static CURRENT: Cell<*const Cx> = const { Cell::new(ptr::null()) });
 
+#[cfg(qjs_lazy_binding)]
 thread_local! {
     /// How many autorelease-pool entries currently keep a `JSDomStub` alive, keyed by the
     /// stub's object pointer.
@@ -123,11 +127,13 @@ thread_local! {
 }
 
 #[inline]
+#[cfg(qjs_lazy_binding)]
 fn object_key(v: q::JSValue) -> Option<usize> {
     (v.tag() == q::JS_TAG_OBJECT).then_some(v.ptr() as usize)
 }
 
 #[inline]
+#[cfg(qjs_lazy_binding)]
 unsafe fn note_dom_stub_pool_push(v: q::JSValue) {
     if !unsafe { is_dom_stub(v) } {
         return;
@@ -139,6 +145,7 @@ unsafe fn note_dom_stub_pool_push(v: q::JSValue) {
 }
 
 #[inline]
+#[cfg(qjs_lazy_binding)]
 fn note_dom_stub_pool_pop(v: q::JSValue) {
     if !unsafe { is_dom_stub(v) } {
         return;
@@ -160,11 +167,13 @@ fn note_dom_stub_pool_pop(v: q::JSValue) {
     });
 }
 
+#[cfg(qjs_lazy_binding)]
 pub(crate) unsafe fn dom_stub_pool_ref_count(stub: *mut root::JSObject) -> u32 {
     let key = object_key(obj_val(stub)).expect("pool count requested for a non-object");
     DOM_STUB_POOL_REFS.with(|refs| refs.borrow().get(&key).copied().unwrap_or(0))
 }
 
+#[cfg(qjs_lazy_binding)]
 pub(crate) fn forget_dom_stub_pool_refs(stub: *mut root::JSObject) {
     let key = object_key(obj_val(stub)).expect("pool refs requested for a non-object");
     DOM_STUB_POOL_REFS.with(|refs| {
@@ -251,7 +260,10 @@ impl Cx {
     #[cfg_attr(not(qjs_pool_stats), allow(unused_variables))]
     fn push_pool(&self, qv: q::JSValue, pooled: Pooled) {
         // SAFETY: `qv` is a value being retained by this runtime's autorelease pool.
-        unsafe { note_dom_stub_pool_push(qv) };
+        #[cfg(qjs_lazy_binding)]
+        unsafe {
+            note_dom_stub_pool_push(qv)
+        };
         self.pool.push(qv);
         verify::pooled(qv, 1);
         #[cfg(qjs_pool_stats)]
@@ -268,6 +280,7 @@ impl Cx {
     pub fn drain_pool(&self, mark: (usize, usize)) {
         while self.pool.len() > mark.0 {
             let v = self.pool.pop().unwrap();
+            #[cfg(qjs_lazy_binding)]
             note_dom_stub_pool_pop(v);
             #[cfg(qjs_pool_stats)]
             pool_stats::popped(v);
@@ -410,6 +423,7 @@ pub(crate) unsafe fn release_object(obj: *mut root::JSObject) {
 
 /// See `crate::quickjs::release_dom_stub_count`.
 #[inline]
+#[cfg(qjs_lazy_binding)]
 pub(crate) unsafe fn release_dom_stub_count(obj: *mut root::JSObject, count: u32) {
     debug_assert!(
         class::JS_IsDomStub(obj),

@@ -97,6 +97,7 @@ pub(crate) fn realm_of_global(global: *mut root::JSObject) -> *mut RealmData {
 /// The realm of `obj`: exact for globals, otherwise derived from the function or prototype chain
 /// (QuickJS objects do not record their realm), falling back to the current realm.
 /// The shim context (`Cx`) that owns `realm`, recovered through its QuickJS runtime.
+#[cfg(qjs_lazy_binding)]
 pub(crate) unsafe fn context_of_realm(realm: *mut RealmData) -> *mut root::JSContext {
     let qctx = (*realm).qctx;
     assert!(!qctx.is_null());

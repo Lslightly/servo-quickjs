@@ -219,6 +219,7 @@ pub(crate) unsafe fn known_object_realm(obj: *mut root::JSObject) -> *mut RealmD
         }
     }
     // QuickJS: a `JSDomStub` records its realm directly (and has no `ObjectData`).
+    #[cfg(qjs_lazy_binding)]
     if JS_IsDomStub(obj) {
         return q::JS_GetDomStubRealm(obj_val(obj)) as *mut RealmData;
     }
@@ -236,20 +237,23 @@ unsafe extern "C" fn finalize(rt: *mut q::JSRuntime, val: q::JSValue) {
     let id = q::JS_GetClassID(val);
     let data = q::JS_GetOpaque(val, id) as *mut ObjectData;
     if data.is_null() {
-        if q::JS_GetDomStubDomPtr(val).is_null() {
-            return;
-        }
-        let realm = q::JS_GetDomStubRealm(val) as *mut RealmData;
-        let clasp = clasp_of_id(q::JS_GetClassID(val));
-        if !clasp.is_null() {
-            let ops = (*clasp).cOps;
-            if !ops.is_null() {
-                if let Some(finalize) = (*ops).finalize {
-                    finalize(ptr::null_mut(), val_obj(val));
+        #[cfg(qjs_lazy_binding)]
+        {
+            if q::JS_GetDomStubDomPtr(val).is_null() {
+                return;
+            }
+            let realm = q::JS_GetDomStubRealm(val) as *mut RealmData;
+            let clasp = clasp_of_id(q::JS_GetClassID(val));
+            if !clasp.is_null() {
+                let ops = (*clasp).cOps;
+                if !ops.is_null() {
+                    if let Some(finalize) = (*ops).finalize {
+                        finalize(ptr::null_mut(), val_obj(val));
+                    }
                 }
             }
+            super::release_realm(realm);
         }
-        super::release_realm(realm);
         return;
     }
     let ops = (*(*data).clasp).cOps;
@@ -395,25 +399,27 @@ unsafe extern "C" fn gc_mark(rt: *mut q::JSRuntime, val: q::JSValue, mark: q::JS
     let id = q::JS_GetClassID(val);
     let data = q::JS_GetOpaque(val, id) as *mut ObjectData;
     if data.is_null() {
-        if q::JS_GetDomStubDomPtr(val).is_null() {
-            return;
-        }
-        // JSDomStub
-        super::mark_realm(rt, q::JS_GetDomStubRealm(val) as *mut RealmData, mark);
-        let clasp = clasp_of_id(q::JS_GetClassID(val));
-        if !clasp.is_null() {
-            let ops = (*clasp).cOps;
-            if !ops.is_null() {
-                if let Some(trace) = (*ops).trace {
-                    let mut tracer = Tracer { rt, mark };
-                    trace(
-                        &mut tracer as *mut Tracer as *mut root::JSTracer,
-                        val_obj(val),
-                    );
+        #[cfg(qjs_lazy_binding)]
+        {
+            if q::JS_GetDomStubDomPtr(val).is_null() {
+                return;
+            }
+            // JSDomStub
+            super::mark_realm(rt, q::JS_GetDomStubRealm(val) as *mut RealmData, mark);
+            let clasp = clasp_of_id(q::JS_GetClassID(val));
+            if !clasp.is_null() {
+                let ops = (*clasp).cOps;
+                if !ops.is_null() {
+                    if let Some(trace) = (*ops).trace {
+                        let mut tracer = Tracer { rt, mark };
+                        trace(
+                            &mut tracer as *mut Tracer as *mut root::JSTracer,
+                            val_obj(val),
+                        );
+                    }
                 }
             }
         }
-        return;
         return;
     }
     for v in (*data).slots.iter() {
@@ -732,6 +738,7 @@ pub(crate) unsafe fn JS_NewObjectWithGivenProto(
 /// Unlike a materialized object, the stub carries no `ObjectData` and no slots: its fields are
 /// read back through `JS_GetDomStub*`. The stub stores the registered ID of `clasp`.
 #[inline]
+#[cfg(qjs_lazy_binding)]
 pub(crate) unsafe fn JS_NewDomStub(
     cx: *mut root::JSContext,
     clasp: *const root::JSClass,
@@ -739,7 +746,7 @@ pub(crate) unsafe fn JS_NewDomStub(
 ) -> *mut root::JSObject {
     assert!(
         !cfg!(feature = "is_js_dom_stub_always_false"),
-        "stub allocation in eager benchmark: set SERVO_EAGER_DOM_BINDING=1"
+        "stub allocation in eager benchmark: disable Servo's alloc_stub feature"
     );
     let cx = Cx::from_raw(cx);
     assert!(!clasp.is_null(), "JSDomStub without an interface class");
@@ -757,6 +764,7 @@ pub(crate) unsafe fn JS_NewDomStub(
 /// Detaches the DOM node and realm from its stub and releases the stub's realm reference. The
 /// stub stays alive until its references are dropped, but no longer finalizes the node. The caller must have handed the node to its new owner (the `JSObject` bound in place of
 /// the stub) beforehand, so that the new object holds its own realm reference.
+#[cfg(qjs_lazy_binding)]
 pub(crate) unsafe fn JS_UnbindDomStub(cx: *mut root::JSContext, obj: *mut root::JSObject) {
     let cx = Cx::from_raw(cx);
     let v = obj_val(obj);
@@ -772,6 +780,7 @@ pub(crate) unsafe fn JS_UnbindDomStub(cx: *mut root::JSContext, obj: *mut root::
 ///
 /// `gc_obj_type_and_mark` represents the adjacent C bitfields `gc_obj_type: 7` and `mark: 1`.
 /// Keep the field order in sync with `JSMallocBlockHeader` in `quickjs.c`.
+#[cfg(qjs_lazy_binding)]
 #[repr(C, align(8))]
 struct JSMallocBlockHeader {
     _block_idx_or_free_next: u16,
@@ -780,6 +789,7 @@ struct JSMallocBlockHeader {
     _ref_count: c_int,
 }
 
+#[cfg(qjs_lazy_binding)]
 const _: () = {
     assert!(std::mem::size_of::<JSMallocBlockHeader>() == 8);
     assert!(std::mem::align_of::<JSMallocBlockHeader>() == 8);
@@ -787,24 +797,26 @@ const _: () = {
     assert!(std::mem::offset_of!(JSMallocBlockHeader, _ref_count) == 4);
 };
 
-#[cfg(target_endian = "little")]
+#[cfg(all(qjs_lazy_binding, target_endian = "little"))]
 const JS_MALLOC_BLOCK_GC_OBJ_TYPE_MASK: u8 = 0x7f;
-#[cfg(target_endian = "big")]
+#[cfg(all(qjs_lazy_binding, target_endian = "big"))]
 const JS_MALLOC_BLOCK_GC_OBJ_TYPE_MASK: u8 = 0xfe;
-#[cfg(target_endian = "little")]
+#[cfg(all(qjs_lazy_binding, target_endian = "little"))]
 const JS_MALLOC_BLOCK_GC_OBJ_TYPE_SHIFT: u32 = 0;
-#[cfg(target_endian = "big")]
+#[cfg(all(qjs_lazy_binding, target_endian = "big"))]
 const JS_MALLOC_BLOCK_GC_OBJ_TYPE_SHIFT: u32 = 1;
+#[cfg(qjs_lazy_binding)]
 const JS_GC_OBJ_TYPE_DOM_STUB: u8 = 7;
 
-/// Rust-side implementation of QuickJS's `JS_IsDomStub`.
+/// Checks the QuickJS GC type of a value.
 ///
-/// Keep this check in sync with `JS_IsDomStub` in `quickjs.c`: a stub is a GC object that is not
+/// Keep this check in sync with `to_dom_stub` in `quickjs.c`: a stub is a GC object that is not
 /// a `JSObject`, so its `gc_obj_type` must be read from the allocator header instead of using
 /// `JS_GetClassID`. The type and `mark` share the header byte before `ref_count`; their bit order
 /// follows the target ABI (little-endian starts at the least-significant bit).
 #[inline(always)]
 #[cfg_attr(feature = "stub_check_count", track_caller)]
+#[cfg(qjs_lazy_binding)]
 pub(crate) unsafe fn is_dom_stub(v: q::JSValue) -> bool {
     if cfg!(feature = "is_js_dom_stub_always_false") {
         return false;
@@ -815,13 +827,14 @@ pub(crate) unsafe fn is_dom_stub(v: q::JSValue) -> bool {
 
 /// Whether `obj` is a `JSDomStub` that has not been materialized into a real `JSObject` yet.
 ///
-/// This is the Rust-side implementation of QuickJS's `JS_IsDomStub`, inlined without calling the
-/// C FFI function. Keep it in sync with `JS_IsDomStub` in `quickjs.c`.
+/// Reads the GC object type directly from the allocation header, as `to_dom_stub` does in
+/// `quickjs.c`.
 ///
 /// # Safety
-/// `obj` must be null or a live QuickJS object or stub on the current thread.
+/// `obj` must be a live QuickJS object or stub on the current thread.
 #[inline(always)]
 #[cfg_attr(feature = "stub_check_count", track_caller)]
+#[cfg(qjs_lazy_binding)]
 pub(crate) unsafe fn JS_IsDomStub(obj: *mut root::JSObject) -> bool {
     #[cfg(feature = "stub_check_count")]
     super::stub_check_count::record(std::panic::Location::caller());
@@ -837,11 +850,13 @@ pub(crate) unsafe fn JS_IsDomStub(obj: *mut root::JSObject) -> bool {
 }
 
 /// The DOM node a `JSDomStub` owns (null once it has been unbound).
+#[cfg(qjs_lazy_binding)]
 pub(crate) unsafe fn JS_GetDomStubDomPtr(obj: *mut root::JSObject) -> *mut c_void {
     q::JS_GetDomStubDomPtr(obj_val(obj))
 }
 
 /// The reference count of a `JSDomStub` (or of any other GC object).
+#[cfg(qjs_lazy_binding)]
 pub(crate) unsafe fn JS_GetDomStubRefCount(stub: *mut root::JSObject) -> i32 {
     q::JS_GetRefCount(obj_val(stub))
 }
@@ -849,6 +864,7 @@ pub(crate) unsafe fn JS_GetDomStubRefCount(stub: *mut root::JSObject) -> i32 {
 /// What a `JSDomStub` recorded at wrap time and needs to materialize: the global object of its
 /// realm and the shim context that owns the realm. Must be called before `JS_UnbindDomStub`,
 /// which clears the stub's realm.
+#[cfg(qjs_lazy_binding)]
 pub(crate) unsafe fn JS_GetDomStubInfo(
     stub: *mut root::JSObject,
     global: *mut *mut root::JSObject,
