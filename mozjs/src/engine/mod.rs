@@ -13,10 +13,6 @@
 #![deny(clippy::mut_from_ref)]
 
 use std::cell::Cell;
-#[cfg(qjs_lazy_binding)]
-use std::cell::RefCell;
-#[cfg(qjs_lazy_binding)]
-use std::collections::HashMap;
 use std::ffi::CString;
 use std::ptr;
 
@@ -116,71 +112,6 @@ pub(crate) struct RealmData {
 
 thread_local!(static CURRENT: Cell<*const Cx> = const { Cell::new(ptr::null()) });
 
-#[cfg(qjs_lazy_binding)]
-thread_local! {
-    /// How many autorelease-pool entries currently keep a `JSDomStub` alive, keyed by the
-    /// stub's object pointer.
-    ///
-    /// Materialization transfers the stub's non-pool references to the new `JSObject` and
-    /// releases the stub's non-pool references. It needs this count to tell the two apart.
-    static DOM_STUB_POOL_REFS: RefCell<HashMap<usize, u32>> = RefCell::new(HashMap::new());
-}
-
-#[inline]
-#[cfg(qjs_lazy_binding)]
-fn object_key(v: q::JSValue) -> Option<usize> {
-    (v.tag() == q::JS_TAG_OBJECT).then_some(v.ptr() as usize)
-}
-
-#[inline]
-#[cfg(qjs_lazy_binding)]
-unsafe fn note_dom_stub_pool_push(v: q::JSValue) {
-    if !unsafe { is_dom_stub(v) } {
-        return;
-    }
-    let key = v.ptr() as usize;
-    DOM_STUB_POOL_REFS.with(|refs| {
-        *refs.borrow_mut().entry(key).or_default() += 1;
-    });
-}
-
-#[inline]
-#[cfg(qjs_lazy_binding)]
-fn note_dom_stub_pool_pop(v: q::JSValue) {
-    if !unsafe { is_dom_stub(v) } {
-        return;
-    }
-    let key = v.ptr() as usize;
-    DOM_STUB_POOL_REFS.with(|refs| {
-        let mut refs = refs.borrow_mut();
-        if refs.is_empty() {
-            return;
-        }
-        let Some(count) = refs.get_mut(&key) else {
-            return;
-        };
-        assert!(*count > 0);
-        *count -= 1;
-        if *count == 0 {
-            refs.remove(&key);
-        }
-    });
-}
-
-#[cfg(qjs_lazy_binding)]
-pub(crate) unsafe fn dom_stub_pool_ref_count(stub: *mut root::JSObject) -> u32 {
-    let key = object_key(obj_val(stub)).expect("pool count requested for a non-object");
-    DOM_STUB_POOL_REFS.with(|refs| refs.borrow().get(&key).copied().unwrap_or(0))
-}
-
-#[cfg(qjs_lazy_binding)]
-pub(crate) fn forget_dom_stub_pool_refs(stub: *mut root::JSObject) {
-    let key = object_key(obj_val(stub)).expect("pool refs requested for a non-object");
-    DOM_STUB_POOL_REFS.with(|refs| {
-        refs.borrow_mut().remove(&key);
-    });
-}
-
 impl Cx {
     pub fn from_raw<'a>(cx: *mut root::JSContext) -> &'a Cx {
         assert!(!cx.is_null());
@@ -259,11 +190,6 @@ impl Cx {
     #[cfg_attr(qjs_pool_stats, track_caller)]
     #[cfg_attr(not(qjs_pool_stats), allow(unused_variables))]
     fn push_pool(&self, qv: q::JSValue, pooled: Pooled) {
-        // SAFETY: `qv` is a value being retained by this runtime's autorelease pool.
-        #[cfg(qjs_lazy_binding)]
-        unsafe {
-            note_dom_stub_pool_push(qv)
-        };
         self.pool.push(qv);
         verify::pooled(qv, 1);
         #[cfg(qjs_pool_stats)]
@@ -280,8 +206,6 @@ impl Cx {
     pub fn drain_pool(&self, mark: (usize, usize)) {
         while self.pool.len() > mark.0 {
             let v = self.pool.pop().unwrap();
-            #[cfg(qjs_lazy_binding)]
-            note_dom_stub_pool_pop(v);
             #[cfg(qjs_pool_stats)]
             pool_stats::popped(v);
             verify::pooled(v, -1);
@@ -386,6 +310,11 @@ pub(crate) unsafe fn retain_rooted(
 /// See `crate::quickjs::retain_object`.
 #[inline]
 pub(crate) unsafe fn retain_object(obj: *mut root::JSObject) {
+    #[cfg(qjs_lazy_binding)]
+    if class::JS_IsDomStub(obj) {
+        let refs = &*class::dom_stub_reflector_refs(obj);
+        refs.set(refs.get() + 1);
+    }
     q::JS_DupValueRT(current().rt, obj_val(obj));
     verify::count(obj_val(obj), 1);
 }
@@ -398,6 +327,11 @@ pub(crate) unsafe fn retain_object_count(obj: *mut root::JSObject, count: u32) {
     }
     let count = i32::try_from(count).expect("reference count increment exceeds i32::MAX");
     let v = obj_val(obj);
+    #[cfg(qjs_lazy_binding)]
+    if class::JS_IsDomStub(obj) {
+        let refs = &*class::dom_stub_reflector_refs(obj);
+        refs.set(refs.get() + count as u32);
+    }
     q::JS_DupValueRTCount(current().rt, v, count);
     verify::count(v, i64::from(count));
 }
@@ -407,6 +341,11 @@ pub(crate) unsafe fn retain_object_count(obj: *mut root::JSObject, count: u32) {
 pub(crate) unsafe fn release_object(obj: *mut root::JSObject) {
     if let Some(cx) = try_current() {
         let v = obj_val(obj);
+        #[cfg(qjs_lazy_binding)]
+        if class::JS_IsDomStub(obj) {
+            let refs = &*class::dom_stub_reflector_refs(obj);
+            refs.set(refs.get() - 1);
+        }
         verify::count(v, -1);
         // The last reference is dropped when the pool drains, after the current native call or
         // task, so finalizers don't run inside the Rust code that released it: SpiderMonkey
@@ -440,6 +379,8 @@ pub(crate) unsafe fn release_dom_stub_count(obj: *mut root::JSObject, count: u32
         count <= ref_count,
         "releasing {count} references from an object with {ref_count}"
     );
+    let refs = &*class::dom_stub_reflector_refs(obj);
+    refs.set(refs.get() - count as u32);
     verify::count(v, -i64::from(count));
     q::JS_FreeValueRTCount(cx.rt, v, count);
 }

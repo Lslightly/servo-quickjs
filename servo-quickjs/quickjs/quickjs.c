@@ -527,12 +527,13 @@ typedef struct JSDomStub {
     JSGCObjectHeader header;
     uint16_t reserved; /* occupies the space used by JSObject's flag bits */
     uint16_t class_id;
-    /* Servo: the DOM node (its `Reflector`), owned by the stub until it is unbound or
-       finalized. `NULL` once the stub has been unbound. */
-    void *dom_ptr;
-    /* Servo: the realm (`RealmData*`) the DOM object belongs to. The stub holds one reference
-       to it; `NULL` once the stub has been unbound. */
-    void *realm;
+    /* Rust references that follow the reflector during materialization.
+       Uses JSObject's weakref_count space. */
+    uint32_t reflector_ref_count;
+    /* Preserve the opaque offset without allocating a shape or properties. */
+    void *unused_shape;
+    void *unused_prop;
+    void *opaque;
 } JSDomStub;
 
 const int sizeofJSDomStub = sizeof(JSDomStub);
@@ -4115,6 +4116,10 @@ JSClassID JS_NewClassID(JSClassID *pclass_id)
 #ifdef CONFIG_LAZY_BINDING
 _Static_assert(offsetof(JSDomStub, class_id) == offsetof(JSObject, class_id),
                "JSDomStub and JSObject must share the class_id offset");
+_Static_assert(offsetof(JSDomStub, opaque) == offsetof(JSObject, u.opaque),
+               "JSDomStub and JSObject must share the opaque offset");
+_Static_assert(offsetof(JSDomStub, reflector_ref_count) == sizeof(void *) * 2 + 4,
+               "JSDomStub reflector reference count offset must match Rust");
 #endif
 
 JSClassID JS_GetClassID(JSValue v)
@@ -6695,42 +6700,36 @@ static void free_object(JSRuntime *rt, JSObject *p)
 /* Servo: DOM Stub object (see the definition near JSGCObjectHeader) */
 
 #ifdef CONFIG_LAZY_BINDING
-// Servo: allocate a new JSDomStub owning `dom_ptr` (a DOM node) and one reference to `realm`.
-// Either the class finalizer frees the node when the stub is collected, or the embedder hands the
-// node to a real JSObject and calls `JS_UnbindDomStub` before that.
-JSValue JS_NewDomStub(JSContext *ctx, JSClassID class_id, void *dom_ptr, void *realm) {
+/* The embedder's opaque data owns the DOM node until it is detached. */
+JSValue JS_NewDomStub(JSContext *ctx, JSClassID class_id, void *opaque) {
     JSDomStub *s;
 
     js_trigger_gc(ctx->rt, sizeof(JSDomStub));
-    s = js_malloc(ctx, sizeof(JSDomStub));
+    s = js_mallocz(ctx, sizeof(JSDomStub));
     if (unlikely(!s))
         return JS_EXCEPTION;
     s->class_id = class_id;
-    s->dom_ptr = dom_ptr;
-    s->realm = realm;
+    s->opaque = opaque;
     js_rc(s)->ref_count = 1;
     add_gc_object(ctx->rt, &s->header, JS_GC_OBJ_TYPE_DOM_STUB);
     return JS_MKPTR(JS_TAG_OBJECT, s);
 }
 
-static JSDomStub *to_dom_stub(JSValueConst v) {
-    if (JS_VALUE_GET_TAG(v) != JS_TAG_OBJECT)
-        return NULL;
-    if (js_rc(JS_VALUE_GET_OBJ(v))->gc_obj_type != JS_GC_OBJ_TYPE_DOM_STUB)
-        return NULL;
-    return (JSDomStub *)JS_VALUE_GET_OBJ(v);
-}
+void JS_TransferDomStubData(JSRuntime *rt, JSValueConst stub, JSValueConst obj)
+{
+    JSDomStub *s = JS_VALUE_GET_PTR(stub);
+    JSObject *p = JS_VALUE_GET_OBJ(obj);
+    int count = s->reflector_ref_count;
 
-// Servo: detach the DOM node and realm from the stub, without freeing the stub. The stub may
-// still be referenced from the autorelease pool, so it is freed when its last reference goes
-// away; by then `dom_ptr` is `NULL` and `free_dom_stub` does not run the finalizer (the new
-// JSObject owns the DOM node and holds its own realm reference). The embedder releases the
-// stub's realm reference after this call.
-void JS_UnbindDomStub(JSContext *ctx, JSValue obj) {
-    assert(to_dom_stub(obj));
-    JSDomStub *p = (JSDomStub *)obj.u.ptr;
-    p->dom_ptr = NULL;
-    p->realm = NULL;
+    p->u.opaque = s->opaque;
+    s->opaque = NULL;
+    s->reflector_ref_count = 0;
+
+    /* Only references that follow the reflector move. Pool entries still own
+       their references to the same value. */
+    js_rc(p)->ref_count += count;
+    if ((js_rc(s)->ref_count -= count) == 0)
+        __JS_FreeValueRT(rt, stub);
 }
 
 /* Servo: mozjs's inlined is_dom_stub reads the allocator header directly.
@@ -6743,28 +6742,19 @@ _Static_assert(offsetof(JSMallocBlockHeader, ref_count) == 4, "unexpected refere
 _Static_assert(offsetof(JSMallocBlockHeader, user_data) == 8, "unexpected allocation payload offset");
 _Static_assert(JS_GC_OBJ_TYPE_DOM_STUB == 7, "unexpected DOM stub GC type");
 
-void *JS_GetDomStubDomPtr(JSValueConst v) {
-    JSDomStub *s = to_dom_stub(v);
-    return s ? s->dom_ptr : NULL;
-}
-
-void *JS_GetDomStubRealm(JSValueConst v) {
-    JSDomStub *s = to_dom_stub(v);
-    return s ? s->realm : NULL;
-}
-
 // Servo: free its corresponding DOM T in servo and free JSDomStub
 static void free_dom_stub(JSRuntime *rt, JSDomStub *p) {
     JSClassFinalizer *finalizer;
     JSClassID class_id;
 
-    // An unbound stub has no DOM node left to finalize. The stub's class is the interface class
+    // An unbound stub has no opaque data left to finalize. The stub's class is the interface class
     // registered when the node was wrapped; its finalizer reaches the Rust `Reflector`.
     class_id = p->class_id;
-    finalizer = (p->dom_ptr && JS_IsRegisteredClass(rt, class_id))
+    finalizer = (p->opaque && JS_IsRegisteredClass(rt, class_id))
                   ? rt->class_array[class_id].finalizer : NULL;
     if (finalizer)
         (*finalizer)(rt, JS_MKPTR(JS_TAG_OBJECT, p));
+    p->opaque = NULL;
 
     // The stub may be on `gc_zero_ref_count_list` (freed from `free_zero_refcount`) or on
     // `tmp_obj_list` (freed while removing cycles); unlink it before either freeing it or
@@ -6778,23 +6768,13 @@ static void free_dom_stub(JSRuntime *rt, JSDomStub *p) {
     }
 }
 #else
-JSValue JS_NewDomStub(JSContext *ctx, JSClassID class_id, void *dom_ptr, void *realm)
+JSValue JS_NewDomStub(JSContext *ctx, JSClassID class_id, void *opaque)
 {
     return JS_NULL;
 }
 
-void JS_UnbindDomStub(JSContext *ctx, JSValue obj)
+void JS_TransferDomStubData(JSRuntime *rt, JSValueConst stub, JSValueConst obj)
 {
-}
-
-void *JS_GetDomStubDomPtr(JSValueConst v)
-{
-    return NULL;
-}
-
-void *JS_GetDomStubRealm(JSValueConst v)
-{
-    return NULL;
 }
 #endif
 
@@ -7102,7 +7082,7 @@ static void mark_children(JSRuntime *rt, JSGCObjectHeader *gp,
             JSClassID class_id = p->class_id;
             /* Servo: mark a stub with the gc_mark of its interface's class, registered when the
                DOM node was wrapped. */
-            gc_mark = (p->dom_ptr && JS_IsRegisteredClass(rt, class_id))
+            gc_mark = (p->opaque && JS_IsRegisteredClass(rt, class_id))
                         ? rt->class_array[class_id].gc_mark : NULL;
             if (gc_mark)
                 gc_mark(rt, JS_MKPTR(JS_TAG_OBJECT, p), mark_func);
@@ -11613,12 +11593,6 @@ void *JS_GetOpaque(JSValueConst obj, JSClassID class_id)
     if (JS_VALUE_GET_TAG(obj) != JS_TAG_OBJECT)
         return NULL;
     p = JS_VALUE_GET_OBJ(obj);
-#ifdef CONFIG_LAZY_BINDING
-    /* Servo: a JSDomStub has no opaque (`ObjectData`); its fields are read through
-       `JS_GetDomStub*` instead. */
-    if (js_rc(p)->gc_obj_type == JS_GC_OBJ_TYPE_DOM_STUB)
-        return NULL;
-#endif
     if (p->class_id != class_id)
         return NULL;
     return p->u.opaque;
