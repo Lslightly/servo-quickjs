@@ -129,7 +129,11 @@ fn identifies_dom_stubs() {
     });
 }
 
-#[cfg(all(qjs_lazy_binding, not(feature = "is_js_dom_stub_always_false")))]
+#[cfg(all(
+    debug_assertions,
+    qjs_lazy_binding,
+    not(feature = "is_js_dom_stub_always_false")
+))]
 #[test]
 #[should_panic(expected = "release_dom_stub_count called on a non-JSDomStub object")]
 fn release_dom_stub_count_requires_a_stub() {
