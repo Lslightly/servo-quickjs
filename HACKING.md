@@ -48,6 +48,20 @@ Design: `docs/design.md`. Read it first.
   - Commit them separately with a `quickjs:` prefix.
   - List them in the design doc's patch table.
 
+## Lazy DOM bindings
+
+The `mozjs/lazy-binding` feature enables `qjs_lazy_binding` in the Rust
+shim and forwards to `servo-quickjs/lazy-binding`, which defines
+`CONFIG_LAZY_BINDING` in the C build. For ServoShell, select the shim
+feature with `--features js/lazy-binding` on a QuickJS build command.
+
+The DOM stub C APIs are declared in `quickjs.h` in both modes. Without
+`CONFIG_LAZY_BINDING`, allocation returns `JS_NULL`, the accessors return
+`NULL`, and unbinding is a no-op. Regenerate the checked-in `bindings.rs`
+with `cargo run -p gen-bindings` from the shim workspace when a signature
+changes. Set `LIBCLANG_PATH` if libclang is outside the loader's search path.
+The Rust shim checks stub identity directly from the allocation header.
+
 ## Testing
 
 - `just test` (`QJS_TARGET_DIR` sets the target dir), and `just test-verify` with the tracing verifier.
