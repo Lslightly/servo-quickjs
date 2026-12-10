@@ -55,12 +55,21 @@ shim and forwards to `servo-quickjs/lazy-binding`, which defines
 `CONFIG_LAZY_BINDING` in the C build. For ServoShell, select the shim
 feature with `--features js/lazy-binding` on a QuickJS build command.
 
-The DOM stub C APIs are declared in `quickjs.h` in both modes. Without
-`CONFIG_LAZY_BINDING`, allocation returns `JS_NULL`, the accessors return
-`NULL`, and unbinding is a no-op. Regenerate the checked-in `bindings.rs`
-with `cargo run -p gen-bindings` from the shim workspace when a signature
-changes. Set `LIBCLANG_PATH` if libclang is outside the loader's search path.
-The Rust shim checks stub identity directly from the allocation header.
+The C APIs `JS_NewDomStub` and `JS_TransferDomStubData` are declared
+in `quickjs.h` in both modes. Without `CONFIG_LAZY_BINDING`, allocation
+returns `JS_NULL` and the transfer has no effect.
+
+With `qjs_lazy_binding`, the Rust shim checks stub identity from the
+allocation header. Materialization creates a real object with an empty
+opaque slot via `new_dom_object_for_stub`. After initializing the object's
+properties, Servo calls `transfer_dom_stub_data` to move the shared
+`ObjectData` and the reflector's counted references to the real object.
+The transfer clears the stub's opaque slot. Temporary autorelease pool
+entries keep referring to the stub until the pool drains.
+
+Regenerate the checked-in `bindings.rs` with `cargo run -p gen-bindings`
+from the shim workspace when a C API signature changes. Set
+`LIBCLANG_PATH` if libclang is outside the loader's search path.
 
 ## Testing
 
